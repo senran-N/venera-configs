@@ -12,7 +12,7 @@ class YKMHSource extends ComicSource {
 
     name = "优酷漫画"
     key = "ykmh"
-    version = "1.0.2"
+    version = "1.0.3"
     minAppVersion = "1.4.0"
     url = "https://cdn.jsdelivr.net/gh/senran-N/venera-configs@main/ykmh.js"
 
@@ -310,7 +310,7 @@ class YKMHSource extends ComicSource {
     categoryComics = {
         load: async (category, param, options, page) => {
             let sort = "";
-            temp = options[1].split("-")[0]
+            const temp = options[1].split("-")[0]
             if(temp==0){sort=""}else{sort="-"}
             sort = sort + options[0].split("-")[0]
             let url;
@@ -814,7 +814,7 @@ class YKMHSource extends ComicSource {
                         let imageList = JSON.parse(scriptMatch[1]);
                         images = imageList.map(img => {
                             if (!img.startsWith('http')) {
-                                return 'https://m.ykmh.net' + (img.startsWith('/') ? img : '/' + img);
+                                return 'https://fm.haotuyk.top' + (img.startsWith('/') ? img : '/' + img);
                             }
                             return img;
                         });
@@ -833,7 +833,7 @@ class YKMHSource extends ComicSource {
                         }
                         
                         if (!imgSrc.startsWith('http')) {
-                            imgSrc = 'https://m.ykmh.net' + (imgSrc.startsWith('/') ? imgSrc : '/' + imgSrc);
+                            imgSrc = 'https://fm.haotuyk.top' + (imgSrc.startsWith('/') ? imgSrc : '/' + imgSrc);
                         }
                         
                         images.push(imgSrc);
@@ -850,7 +850,7 @@ class YKMHSource extends ComicSource {
                         while ((match = imgPattern.exec(containerHtml)) !== null) {
                             let imgSrc = match[1];
                             if (!imgSrc.startsWith('http')) {
-                                imgSrc = 'https://m.ykmh.net' + (imgSrc.startsWith('/') ? imgSrc : '/' + imgSrc);
+                                imgSrc = 'https://fm.haotuyk.top' + (imgSrc.startsWith('/') ? imgSrc : '/' + imgSrc);
                             }
                             images.push(imgSrc);
                         }

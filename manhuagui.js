@@ -93,7 +93,7 @@ class ManHuaGui extends ComicSource {
 
     key = "ManHuaGui"
 
-    version = "2.0.0"
+    version = "2.0.1"
 
     minAppVersion = "1.6.0"
 
@@ -550,6 +550,48 @@ class ManHuaGui extends ComicSource {
     }
 
     /**
+     * 新版首页卡片: div.main-list-wrap 板块
+     * <li><a href="/comic/ID/"><img src|data-src>[<h3>标题</h3>]<p><span>最新话</span><em>[连]</em></p></a></li>
+     * 部分卡片无 h3, 标题与话数混在 <p> 文案里, 则取 <p> 首段作副标题, 标题退回 id 占位由上层纠正
+     */
+    _parseMainCard(li) {
+        let a = li.querySelector("a[href]")
+        if (!a) return null
+        let id = this._comicId(a.attributes["href"] || "")
+        if (!id) return null
+
+        let h3 = a.querySelector("h3")
+        let title = this._clean(h3 ? h3.text : "")
+        let pEl = a.querySelector("p")
+        let pText = this._clean(pEl ? pEl.text : "")
+        let spanEl = pEl ? pEl.querySelector("span") : null
+        let latest = this._clean(spanEl ? spanEl.text : "")
+        if (!title) title = pText ? pText.split(/[\s第]+/)[0] : id
+
+        let img = a.querySelector("img")
+        let cover = img ? this._abs(img.attributes["src"] || img.attributes["data-src"]) : ""
+        if (!cover) cover = this.coverUrl(id)
+
+        let tags = []
+        let emEl = pEl ? pEl.querySelector("em") : null
+        let status = this._clean(emEl ? emEl.text : "")
+        if (status.indexOf("连") >= 0) tags.push("连载")
+        else if (status.indexOf("完") >= 0) tags.push("完结")
+
+        let description = []
+        if (latest) description.push(`更新至 ${latest}`)
+
+        return new Comic({
+            id: id,
+            title: title,
+            subtitle: latest || undefined,
+            cover: cover,
+            tags: tags,
+            description: description.join(" · "),
+        })
+    }
+
+    /**
      * 纯文字排行条目: 首页 #rankCont 与题材专区 .idx-sc-list
      * <li class="numN"><em>名次</em><h6><a href="/comic/ID/">标题</a>
      *   <span> [<a href="/comic/ID/EP.html">最新章节</a>][<i>完</i>]</span></h6><small>评分</small></li>
@@ -889,6 +931,20 @@ class ManHuaGui extends ComicSource {
                 try {
                     let parts = []
 
+                    // 0. 新版首页: div.main-list-wrap 板块 (标题在兄弟节点 div.bar>h2, 按索引配对)
+                    let mwBars = doc.querySelectorAll("div.bar h2")
+                    let mwWraps = doc.querySelectorAll("div.main-list-wrap")
+                    let mwCount = Math.min(mwBars.length, mwWraps.length)
+                    for (let i = 0; i < mwCount; i++) {
+                        let name = this._clean(mwBars[i].text) || "推荐"
+                        let comics = []
+                        for (let li of mwWraps[i].querySelectorAll("ul li")) {
+                            let comic = this._parseMainCard(li)
+                            if (comic) comics.push(comic)
+                        }
+                        if (comics.length > 0) parts.push({ title: name, comics: comics })
+                    }
+
                     // 1. 热门更新
                     let updateCont = doc.querySelector("div.update-cont")
                     if (updateCont) {
@@ -1215,33 +1271,56 @@ class ManHuaGui extends ComicSource {
             let url = `${this.baseUrl}/comic/${comicId}/`
             let doc = await this._fetchDoc(url)
             try {
-                let book = doc.querySelector("div.book-cont")
-                if (!book) {
-                    throw `详情页解析失败: 未找到 div.book-cont (${url})`
-                }
-
-                let titleEl = book.querySelector("div.book-title h1")
+                // 新版详情页: div.main-bar h1 标题 + div.book-detail(div.thumb 封面/状态, dl 元数据, div.book-intro 简介)
+                let titleEl = doc.querySelector("div.main-bar h1") || doc.querySelector("div.book-title h1")
                 let title = this._clean(titleEl ? titleEl.text : "")
                 if (!title) {
                     throw `详情页解析失败: 标题为空 (${url})`
                 }
-                let subEl = book.querySelector("div.book-title h2")
+                let subEl = doc.querySelector("div.book-title h2")
                 let subtitle = this._clean(subEl ? subEl.text : "")
 
-                let imgEl = book.querySelector("p.hcover img") || book.querySelector("div.book-cover img")
+                let imgEl = doc.querySelector("div.thumb img") || doc.querySelector("p.hcover img") || doc.querySelector("div.book-cover img")
                 let cover = imgEl ? this._abs(imgEl.attributes["src"] || imgEl.attributes["data-src"]) : ""
                 if (!cover) cover = this.coverUrl(comicId)
 
                 // 简介
                 let introParts = []
-                for (let p of doc.querySelectorAll("#intro-all p")) {
+                for (let p of doc.querySelectorAll("div.book-intro p, #intro-all p, div.book-intro .para")) {
                     let text = this._clean(p.text)
                     if (text) introParts.push(text)
                 }
                 let description = introParts.join("\n")
 
-                // 标签: ul.detail-list > li > span > strong（标签名）+ a（标签值）
+                // 标签: 新版 dl>dt/dd（更新至/更新于/作者/类别）
                 let tags = new Map()
+                let updateTime = ""
+                let ddMap = new Map()
+                for (let dl of doc.querySelectorAll("div.cont-list > dl")) {
+                    let dt = dl.querySelector("dt")
+                    let dd = dl.querySelector("dd")
+                    if (!dt || !dd) continue
+                    let key = this._clean(dt.text).replace(/[:：]\s*$/, "")
+                    let raw = this._clean(dd.text)
+                    if (!raw) continue
+                    let values = []
+                    for (let a of dd.querySelectorAll("a")) {
+                        let value = this._clean(a.text)
+                        if (value) values.push(value)
+                    }
+                    if (values.length === 0 && raw) values.push(raw)
+                    ddMap.set(key, values)
+                    if (key === "作者") tags.set("作者", values)
+                    else if (key === "类别") tags.set("类型", values)
+                    else if (key === "更新至") tags.set("更新至", values)
+                    else if (key === "更新于") updateTime = values[0] || ""
+                }
+                // 状态 (div.thumb i)
+                let statusEl = doc.querySelector("div.thumb i")
+                let statusText = this._clean(statusEl ? statusEl.text : "")
+                if (statusText) tags.set("状态", [statusText])
+
+                // 旧版标签兼容
                 for (let span of doc.querySelectorAll("ul.detail-list > li > span")) {
                     let strong = span.querySelector("strong")
                     let label = this._clean(strong ? strong.text : "").replace(/[:：]\s*$/, "")
@@ -1257,21 +1336,20 @@ class ManHuaGui extends ComicSource {
                         let raw = this._clean(span.text).replace(label, "").replace(/^[:：]\s*/, "")
                         if (raw && raw !== "暂无") values.push(raw)
                     }
-                    if (values.length > 0) tags.set(tagKey, values)
+                    if (values.length > 0 && !tags.has(tagKey)) tags.set(tagKey, values)
                 }
 
-                // 状态 + 最近更新时间（li.status > span > span.red[0]=状态, span.red[1]=日期）
-                let updateTime = ""
+                // 旧版状态 + 更新时间兼容 (li.status)
                 let statusCell = doc.querySelector("ul.detail-list li.status > span")
                 if (statusCell) {
                     let reds = statusCell.querySelectorAll("span.red")
-                    let statusText = reds.length > 0 ? this._clean(reds[0].text) : ""
-                    if (reds.length > 1) updateTime = this._clean(reds[1].text)
+                    let stText = reds.length > 0 ? this._clean(reds[0].text) : ""
+                    if (reds.length > 1 && !updateTime) updateTime = this._clean(reds[1].text)
                     if (!updateTime) {
                         let m = /(\d{4}-\d{2}-\d{2})/.exec(this._clean(statusCell.text))
                         if (m) updateTime = m[1]
                     }
-                    if (statusText) tags.set("状态", [statusText])
+                    if (stText && !tags.has("状态")) tags.set("状态", [stText])
                 }
 
                 // 章节
@@ -1609,6 +1687,15 @@ class ManHuaGui extends ComicSource {
             query = `?e=${sl.e}&m=${sl.m}`
         }
         let images = []
+        // 新版: data.images 已是完整相对路径数组 (/ps3/.../000001.jpg.webp)
+        if (Array.isArray(data.images) && data.images.length > 0) {
+            for (let p of data.images) {
+                if (!p) continue
+                images.push(ManHuaGui.IMAGE_HOSTS[0] + p + query)
+            }
+            return images
+        }
+        // 旧版: data.files (文件名) + data.path (目录) 拼接
         for (let file of files) {
             if (!file) continue
             images.push(ManHuaGui.IMAGE_HOSTS[0] + path + file + query)
