@@ -53,7 +53,7 @@
 class Wnacg extends ComicSource {
     name = "紳士漫畫"
     key = "wnacg"
-    version = "2.0.1"
+    version = "2.0.2"
     minAppVersion = "1.6.0"
     url = "https://cdn.jsdelivr.net/gh/senran-N/venera-configs@main/wnacg.js"
 
@@ -282,7 +282,8 @@ class Wnacg extends ComicSource {
             if (!id) throw "Invalid comic id"
             let img = imgA.querySelector("img")
             let cover = img ? (img.attributes["src"] || img.attributes["data-src"] || "") : ""
-            let titleEl = el.querySelector("a.txtA")
+            // 移動版列表把標題放在 a.ImgA 內的覆蓋層 span（無 a.txtA），舊版只看 a.txtA → 標題全空
+            let titleEl = el.querySelector("a.txtA") || imgA.querySelector("span")
             let title = titleEl ? titleEl.text : ""
             if (!title) title = imgA.attributes["title"] || ""
             if (!title && img) title = img.attributes["alt"] || ""
@@ -299,7 +300,10 @@ class Wnacg extends ComicSource {
         }
 
         let box = null
-        if (el.localName === "div" && (el.classNames || []).indexOf("pic_box") >= 0) {
+        // 排行榜條目：div.itemBox > div.itemImg > a[href] + div.itemTxt (a.title / span.pd / span.date)
+        if (el.localName === "div" && (el.classNames || []).indexOf("itemBox") >= 0) {
+            box = el
+        } else if (el.localName === "div" && (el.classNames || []).indexOf("pic_box") >= 0) {
             box = el
         } else {
             box = el.querySelector("div.pic_box") || el
@@ -318,14 +322,30 @@ class Wnacg extends ComicSource {
                 img.attributes["data-original"] || ""
         }
 
-        let titleEl = el.querySelector("div.info div.title a") || el.querySelector("div.title a")
+        // 標題：a.title（排行榜） / div.info div.title a（桌面列表） / 連結或封面的 title|alt
+        let titleEl = el.querySelector("div.info div.title a") || el.querySelector("div.title a") ||
+            el.querySelector("a.title")
         let title = titleEl ? titleEl.text : ""
         if (!title && link) title = link.attributes["title"] || ""
         if (!title && img) title = img.attributes["alt"] || ""
         title = this._stripTags(title)
 
+        // 副標題：桌面列表的 info_col；排行榜為 span.pd 們（頁數/收藏/分類）+ span.date
         let infoEl = el.querySelector("div.info div.info_col") || el.querySelector("div.info_col")
         let info = infoEl ? this._clean(infoEl.text) : ""
+        if (!info) {
+            let parts = []
+            for (let s of el.querySelectorAll("span.pd")) {
+                let t = this._clean(s.text)
+                if (t && parts.indexOf(t) < 0) parts.push(t)
+            }
+            let dateEl = el.querySelector("span.date")
+            if (dateEl) {
+                let d = this._clean(dateEl.text)
+                if (d) parts.push(d)
+            }
+            info = parts.join(" · ")
+        }
 
         return new Comic({
             id: id,
@@ -370,6 +390,16 @@ class Wnacg extends ComicSource {
             }
         }
 
+        // 排行榜兜底：div.itemBox（div.itemImg > a + div.itemTxt > a.title）
+        if (comics.length === 0) {
+            for (let box of doc.querySelectorAll("div.itemBox")) {
+                try {
+                    let c = this._parseComic(box)
+                    if (c) comics.push(c)
+                } catch (e) { /* skip */ }
+            }
+        }
+
         return { comics: comics, maxPage: this._parseMaxPage(doc) }
     }
 
@@ -378,6 +408,9 @@ class Wnacg extends ComicSource {
         let max = 1
         let paginators = doc.querySelectorAll("div.f_left.paginator")
         if (paginators.length === 0) paginators = doc.querySelectorAll("div.paginator")
+        // 移動版列表頁的翻頁器是 div.page（無 paginator class），舊版只認前兩者 → maxPage 恆為 1
+        if (paginators.length === 0) paginators = doc.querySelectorAll("div.page")
+        if (paginators.length === 0) paginators = doc.querySelectorAll("div.pagination")
 
         for (let p of paginators) {
             let nums = []
@@ -403,6 +436,10 @@ class Wnacg extends ComicSource {
     // 分類/標籤/更新列表 path -> 指定頁 URL
     _listUrl(param, page) {
         param = (param || "/albums.html").trim()
+        // 「更多>>」可能是絕對 URL 或協議相對 URL, 直接補 "/" 會拼成
+        // https://host/https://host/... → 分類頁 404
+        let abs = /^(?:https?:)?\/\/([^\/]+)(\/.*)?$/i.exec(param)
+        if (abs) param = abs[2] || "/"
         if (!param.startsWith("/")) param = "/" + param
         if (!page || page <= 1) return this.baseUrl + param
 
@@ -526,6 +563,8 @@ class Wnacg extends ComicSource {
             let res = await this._request("post", "/users-check_login.html", {
                 headers: { "content-type": "application/x-www-form-urlencoded" },
                 data: `normal=1&login_name=${encodeURIComponent(account)}&login_pass=${encodeURIComponent(pwd)}&remember_pass=1`,
+                // 寫操作不能跨鏡像重試, 否則會把帳密重複提交給多個鏡像
+                noFailover: true,
             })
             if (res.status !== 200) throw `Login failed (HTTP ${res.status})`
             let json = this._tryJson(res.body)
@@ -1093,9 +1132,11 @@ class Wnacg extends ComicSource {
                     // 簡介（移動模板無獨立簡介，留空）
                     let description = ""
 
-                    // 章節：單畫廊為主；若有其他 aid 連結則視為章節
+                    // 章節：單畫廊為主；若有其他 aid 連結則視為章節。
+                    // 必須排除相關/推薦位(rec*)，否則會把推薦的本子當成章節
                     let chapters = new Map()
                     for (let a of doc.querySelectorAll("a[href*='-aid-']")) {
+                        if ((a.classNames || []).some((c) => c.indexOf("rec") >= 0)) continue
                         let cid = this._aid(a.attributes["href"])
                         if (!cid || cid === String(id)) continue
                         let t = this._clean(a.text)
