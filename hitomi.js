@@ -902,7 +902,7 @@ function getThumbnailUrl(hash, bigTn) {
 class Hitomi extends ComicSource {
   name = "hitomi.la";
   key = "hitomi";
-  version = "2.0.1";
+  version = "2.1.0";
   minAppVersion = "1.4.6";
   url = "https://cdn.jsdelivr.net/gh/senran-N/venera-configs@main/hitomi.js";
 
@@ -968,9 +968,23 @@ class Hitomi extends ComicSource {
       {
         name: "语言",
         type: "fixed",
-        categories: ["汉语", "英语"],
+        // 原站语言列表比旧版更全: 每个 language:xx 对应 /n/index-xx.nozomi (已实测可用)
+        categories: [
+          "汉语", "英语", "日语", "韩语", "西班牙语", "法语", "德语", "俄语",
+          "葡萄牙语", "意大利语", "泰语", "越南语", "印尼语", "波兰语", "荷兰语",
+          "土耳其语", "乌克兰语", "捷克语", "希腊语", "匈牙利语", "瑞典语",
+          "芬兰语", "罗马尼亚语", "阿拉伯语", "希伯来语", "印地语", "波斯语",
+        ],
         itemType: "category",
-        categoryParams: ["language:chinese", "language:english"],
+        categoryParams: [
+          "language:chinese", "language:english", "language:japanese", "language:korean",
+          "language:spanish", "language:french", "language:german", "language:russian",
+          "language:portuguese", "language:italian", "language:thai", "language:vietnamese",
+          "language:indonesian", "language:polish", "language:dutch", "language:turkish",
+          "language:ukrainian", "language:czech", "language:greek", "language:hungarian",
+          "language:swedish", "language:finnish", "language:romanian", "language:arabic",
+          "language:hebrew", "language:hindi", "language:persian",
+        ],
       },
       {
         name: "类别",
@@ -995,8 +1009,9 @@ class Hitomi extends ComicSource {
       // 标签跳转/分类未带 param 时 param 可能是 null, term.includes 会抛 TypeError
       const term = param ?? "";
       if (!term.includes(":")) throw new Error("不合法的标签，请使用namespace:tag的格式");
+      // 翻页时 App 也可能不传 options, 必须在 page 判断之前归一化 (旧代码只在 page===1 归一化, 翻页读 options[0] 会崩)
+      options = Array.isArray(options) ? options : (options == null ? [] : [options]);
       if (page === 1) {
-        options = Array.isArray(options) ? options : (options == null ? [] : [options]);
         const option = parseInt(options[0]);
         const searchOptions = {
           term,
@@ -1307,10 +1322,18 @@ class Hitomi extends ComicSource {
       };
     },
 
+    // 允许直接输入纯数字 gallery id (Venera 的"按 id 打开")
+    idMatch: "^\\d+$",
+
     link: {
       domains: ["hitomi.la"],
       linkToId: (url) => {
-        const r = /https:\/\/hitomi\.la\/\w+\/[^\/]+-(\d+)\.html/.exec(url);
+        const s = String(url || "");
+        // 常规页面: https://hitomi.la/<type>/<slug>-<gid>.html[#...]
+        let r = /-(\d+)\.html(?:[?#]|$)/.exec(s);
+        if (r) return r[1];
+        // 阅读器 / 详情短链: /reader/<gid>.html 或 /galleries/<gid>.html
+        r = /\/(?:reader|galleries)\/(\d+)(?:\.html)?(?:[?#]|$)/.exec(s);
         return r ? r[1] : null;
       },
     },

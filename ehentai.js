@@ -17,7 +17,7 @@ class Ehentai extends ComicSource {
     // unique id of the source
     key = "ehentai"
 
-    version = "1.2.5"
+    version = "1.3.0"
 
     minAppVersion = "1.5.3"
 
@@ -236,7 +236,15 @@ class Ehentai extends ComicSource {
      * @param body {string} - response body
      */
     assertLogged(body) {
-        if (typeof body === "string" && body.includes("act=Login&CODE=01")) {
+        // 登录页表单/跳转页的 HTML 会把 & 转义为 &amp;, 实际返回的是
+        // <form action="https://forums.e-hentai.org/index.php?act=Login&amp;CODE=01" name="ipb_login_form">
+        // 旧实现只匹配未转义的 "act=Login&CODE=01", 未登录时永远检测不到。
+        if (typeof body === "string" && (
+            body.includes("ipb_login_form") ||
+            body.includes("This page requires you to log on") ||
+            body.includes("act=Login&CODE=01") ||
+            body.includes("act=Login&amp;CODE=01")
+        )) {
             throw "Login expired"
         }
     }
@@ -530,6 +538,7 @@ class Ehentai extends ComicSource {
             };
         },
         ranking: {
+            // 原站 Gallery Toplists: 11 总榜 / 12 年度 / 13 月度 / 15 昨日
             // For a single option, use `-` to separate the value and text, left for value, right for text
             options: [
                 "15-yesterday",
@@ -544,7 +553,9 @@ class Ehentai extends ComicSource {
              * @returns {Promise<{comics: Comic[], maxPage: number}>}
              */
             load: async (option, page) => {
-                let res = await this.getGalleries(`https://e-hentai.org/toplist.php?tl=${option}&p=${page-1}`, true);
+                // 跟随当前域名: 在 ExHentai 下仍请求 e-hentai.org 的榜单会被重定向/丢 cookie
+                // 总榜默认分页 50 条/页, 前端页码从 1 开始, 原站 p 从 0 开始
+                let res = await this.getGalleries(`${this.baseUrl}/toplist.php?tl=${option}&p=${page-1}`, true);
                 let comics = res.comics
                 if(this.loadSetting('domain') === 'exhentai.org') {
                     comics.forEach((e) => {
@@ -576,6 +587,9 @@ class Ehentai extends ComicSource {
             let language = options[2] || null;
             let expunged = options[3] || null;
             let torrentOnly = options[4] || null;
+            // 新增高级搜索项: 页数范围 (f_spf/f_spt) 与禁用默认过滤器 (f_sfl/f_sfu/f_sft)
+            let pageRange = options[5] || null;
+            let disableFilters = options[6] || null;
             let category = []
             let rawCategory = options[0]
             if (Array.isArray(rawCategory)) {
@@ -614,6 +628,35 @@ class Ehentai extends ComicSource {
             }
             if(torrentOnly) {
                 url += `&f_sto=1`
+            }
+            if(pageRange && typeof pageRange === "string") {
+                let m = /^(\d+)_(\d+)$/.exec(pageRange.trim());
+                if(m) {
+                    let min = Number(m[1]);
+                    let max = Number(m[2]);
+                    if(min > max) { let t = min; min = max; max = t; }
+                    if(min > 0) url += `&f_spf=${min}`;
+                    if(max > 0 && max < 999999) url += `&f_spt=${max}`;
+                }
+            }
+            if(disableFilters) {
+                let filters = [];
+                if(Array.isArray(disableFilters)) {
+                    filters = disableFilters;
+                } else if(typeof disableFilters === "string") {
+                    let s = disableFilters.trim();
+                    if(s.startsWith("[")) {
+                        try {
+                            let parsed = JSON.parse(s);
+                            filters = Array.isArray(parsed) ? parsed : [];
+                        } catch(e) { filters = []; }
+                    } else if(s.length > 0 && s !== "null") {
+                        filters = s.split(",");
+                    }
+                }
+                if(filters.includes("f_sfl")) url += "&f_sfl=1";
+                if(filters.includes("f_sfu")) url += "&f_sfu=1";
+                if(filters.includes("f_sft")) url += "&f_sft=1";
             }
             return this.getGalleries(next ?? url, false);
         },
@@ -688,6 +731,31 @@ class Ehentai extends ComicSource {
                 ],
                 label: "Torrents",
             },
+            {
+                type: "dropdown",
+                // 原站高级搜索 f_spf/f_spt: 页数区间 (value 用 _ 分隔避免与 "-" 分隔符冲突)
+                options: [
+                    "-Any",
+                    "0_50-≤ 50 pages",
+                    "51_100-51 - 100 pages",
+                    "101_200-101 - 200 pages",
+                    "201_500-201 - 500 pages",
+                    "501_1000-501 - 1000 pages",
+                    "1001_999999-1000+ pages",
+                ],
+                label: "Page Range",
+            },
+            {
+                type: "multi-select",
+                // 原站高级搜索 f_sfl/f_sfu/f_sft: 禁用自定义过滤规则
+                options: [
+                    "f_sfl-Language",
+                    "f_sfu-Uploader",
+                    "f_sft-Tags",
+                ],
+                label: "Disable Filters",
+                default: [],
+            },
         ],
 
         // enable tags suggestions
@@ -716,11 +784,16 @@ class Ehentai extends ComicSource {
                 let res = await Network.post(
                     `${this.baseUrl}/gallerypopups.php?gid=${id}&t=${token}&act=addfav`,
                     {
+                        ...this.webHeaders,
                         "Content-Type": "application/x-www-form-urlencoded",
                     },
                     `favcat=${folderId}&favnote=&apply=Add+to+Favorites&update=1`
                 );
-                if (res.status !== 200 || res.body.length === 0 || res.body[0] !== "<") {
+                if (res.status !== 200) {
+                    throw `Invalid status code: ${res.status}`
+                }
+                this.assertLogged(res.body)
+                if (res.body.length === 0 || res.body[0] !== "<") {
                     throw "Failed to add favorite"
                 }
                 return "ok"
@@ -728,11 +801,16 @@ class Ehentai extends ComicSource {
                 let res = await Network.post(
                     `${this.baseUrl}/gallerypopups.php?gid=${id}&t=${token}&act=addfav`,
                     {
+                        ...this.webHeaders,
                         "Content-Type": "application/x-www-form-urlencoded",
                     },
                     `favcat=favdel&favnote=&apply=Apply+Changes&update=1`
                 );
-                if (res.status !== 200 || res.body.length === 0 || res.body[0] !== "<") {
+                if (res.status !== 200) {
+                    throw `Invalid status code: ${res.status}`
+                }
+                this.assertLogged(res.body)
+                if (res.body.length === 0 || res.body[0] !== "<") {
                     throw "Failed to delete favorite"
                 }
                 return "ok"
@@ -1267,7 +1345,9 @@ class Ehentai extends ComicSource {
          * @returns {Promise<{comments: Comment[], maxPage: number?}>}
          */
         loadComments: async (comicId, subId, page, replyTo) => {
+            // 原站 ?hc=1 会在同一页返回全部评论 (Gallery 页的 ?p= 是图片页, 不是评论页)
             let res = await Network.get(`${comicId}?hc=1`, {
+                ...this.webHeaders,
                 'cookie': 'nw=1'
             });
             if(res.status !== 200) {
@@ -1287,13 +1367,19 @@ class Ehentai extends ComicSource {
          * @returns {Promise<any>}
          */
         sendComment: async (comicId, subId, content, replyTo) => {
+            let form = `commenttext_new=${encodeURIComponent(content)}`
+            if (replyTo) {
+                form += `&comment_uid=${encodeURIComponent(replyTo)}`
+            }
             let res = await Network.post(comicId, {
+                ...this.webHeaders,
                 'Content-Type': 'application/x-www-form-urlencoded',
                 'referer': comicId,
-            }, `commenttext_new=${encodeURIComponent(content)}`)
+            }, form)
             if(res.status >= 400) {
                 throw `Invalid status code: ${res.status}`
             }
+            this.assertLogged(res.body)
             let document = new HtmlDocument(res.body)
             if(document.querySelector('p.br')) {
                 throw document.querySelector('p.br').text
@@ -1344,8 +1430,13 @@ class Ehentai extends ComicSource {
                 if(res.status !== 200) {
                     throw `Invalid status code: ${res.status}`
                 }
+                this.assertLogged(res.body)
                 let document = new HtmlDocument(res.body)
                 let body = document.querySelector("div#db")
+                if (!body) {
+                    document.dispose()
+                    throw "Failed to parse archive page (login required or layout changed)"
+                }
                 let index = this.baseUrl.includes("exhentai") ? 1 : 3
                 
                 let archives = []
@@ -1357,12 +1448,12 @@ class Ehentai extends ComicSource {
                     for (let cell of hathCells) {
                         let link = cell.querySelector("a");
                         if (link) {
-                            // Extract resolution from onclick attribute
-                            let onclick = link.attributes["onclick"];
-                            let resolutionMatch = onclick.match(/do_hathdl\('([^']+)'\)/);
+                            // Extract resolution from onclick attribute; some layouts render plain links without onclick
+                            let onclick = link.attributes["onclick"] || "";
+                            let resolutionMatch = /do_hathdl\('([^']+)'\)/.exec(onclick);
                             if (resolutionMatch) {
                                 let resolution = resolutionMatch[1];
-                                let linkText = link.text;
+                                let linkText = (link.text || "").trim() || resolution;
                                 let paragraphs = cell.querySelectorAll("p");
                                 let size = paragraphs.length > 1 ? paragraphs[1].text : "Unknown";
                                 let cost = paragraphs.length > 2 ? paragraphs[2].text : "Unknown";
@@ -1396,8 +1487,9 @@ class Ehentai extends ComicSource {
                     }
                 }
                 
-                // Original Download
-                let origin = body.children[index]?.children[0];
+                // Original Download (页面布局变动时 body.children[index] 可能不存在)
+                let originCol = body.children[index];
+                let origin = originCol?.children[0];
                 if (origin) {
                     let originCost = origin.querySelector("div > strong")?.text || "Unknown";
                     let originSize = origin.querySelector("p > strong")?.text || "Unknown";
@@ -1409,7 +1501,7 @@ class Ehentai extends ComicSource {
                 }
                 
                 // Resample Download
-                let resample = body.children[index]?.children[1];
+                let resample = originCol?.children[1];
                 if (resample) {
                     let resampleCost = resample.querySelector("div > strong")?.text || "Unknown";
                     let resampleSize = resample.querySelector("p > strong")?.text || "Unknown";
@@ -1543,16 +1635,13 @@ class Ehentai extends ComicSource {
                 if (index < 0) {
                     return { action: 'search', keyword: tag, param: null };
                 }
-                // f_cats 是"排除掩码": 只看该类 = 排除其余 9 类
-                let others = [];
-                for (let i = 0; i < categories.length; i++) {
-                    if (i !== index) others.push(i.toString());
-                }
+                // search.loadNext 的 options[0] 是"选中的分类"(随后换算成 f_cats 排除掩码)。
+                // 旧实现把"除目标外的 9 个分类"当成选中项传入, 结果反而排除了目标分类、显示其余 9 类!
                 return {
                     page: "search",
                     attributes: {
                         'keyword': "",
-                        'options': [JSON.stringify(others), "", ""]
+                        'options': [JSON.stringify([index.toString()]), "", "", "", "", "", ""]
                     }
                 };
             }
@@ -1678,6 +1767,20 @@ class Ehentai extends ComicSource {
             "H@H 2560x": "H@H 2560x",
             "Original": "原版",
             "Resample": "重采样",
+            "yesterday": "昨日榜",
+            "month": "月榜",
+            "year": "年榜",
+            "all": "总榜",
+            "Page Range": "页数范围",
+            "Disable Filters": "禁用默认过滤",
+            "Uploader": "上传者",
+            "Any": "不限",
+            "≤ 50 pages": "≤ 50 页",
+            "51 - 100 pages": "51 - 100 页",
+            "101 - 200 pages": "101 - 200 页",
+            "201 - 500 pages": "201 - 500 页",
+            "501 - 1000 pages": "501 - 1000 页",
+            "1000+ pages": "1000 页以上",
         },
         'zh_TW': {
             'domain': '域名',
@@ -1719,6 +1822,20 @@ class Ehentai extends ComicSource {
             "H@H 2560x": "H@H 2560x",
             "Original": "原版",
             "Resample": "重採樣",
+            "yesterday": "昨日榜",
+            "month": "月榜",
+            "year": "年榜",
+            "all": "總榜",
+            "Page Range": "頁數範圍",
+            "Disable Filters": "停用預設過濾",
+            "Uploader": "上傳者",
+            "Any": "不限",
+            "≤ 50 pages": "≤ 50 頁",
+            "51 - 100 pages": "51 - 100 頁",
+            "101 - 200 pages": "101 - 200 頁",
+            "201 - 500 pages": "201 - 500 頁",
+            "501 - 1000 pages": "501 - 1000 頁",
+            "1000+ pages": "1000 頁以上",
         },
         'en_US': {
             "domain": "Domain",
@@ -1755,7 +1872,21 @@ class Ehentai extends ComicSource {
             "H@H 1920x": "H@H 1920x",
             "H@H 2560x": "H@H 2560x",
             "Original": "Original",
-            "Resample": "Resample"
+            "Resample": "Resample",
+            "yesterday": "Yesterday",
+            "month": "Past Month",
+            "year": "Past Year",
+            "all": "All-Time",
+            "Page Range": "Page Range",
+            "Disable Filters": "Disable Filters",
+            "Uploader": "Uploader",
+            "Any": "Any",
+            "≤ 50 pages": "≤ 50 pages",
+            "51 - 100 pages": "51 - 100 pages",
+            "101 - 200 pages": "101 - 200 pages",
+            "201 - 500 pages": "201 - 500 pages",
+            "501 - 1000 pages": "501 - 1000 pages",
+            "1000+ pages": "1000+ pages"
         },
     }
 }

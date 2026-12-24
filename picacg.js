@@ -3,13 +3,24 @@ class Picacg extends ComicSource {
 
     key = "picacg"
 
-    version = "1.0.9"
+    version = "1.2.0"
 
     minAppVersion = "1.0.0"
 
     url = "https://cdn.jsdelivr.net/gh/senran-N/venera-configs@main/picacg.js"
 
-    static defaultApiUrl = "https://picaapi.picacomic.com"
+    // 2026-12 实测:
+    // - https://picaapi.go2778.com 为新版(2025 网页/客户端签名方案 app-version=20251017)主接口, 登录接口可用
+    // - https://picaapi.picacomic.com 仍接受旧版 App 签名(2.2.1.3.3.4), 但拒绝新版签名 → 仅作旧线路兜底
+    // - picacomic.com 是官网 Next.js 页面, 不是 API
+    static defaultApiUrl = "https://picaapi.go2778.com"
+
+    static legacyApiUrl = "https://picaapi.picacomic.com"
+
+    static fallbackApiUrls = [
+        "https://picaapi.go2778.com",
+        "https://picaapi.picacomic.com",
+    ]
 
     apiKey = "C69BAF41DA5ABD1FFEDC6D2FEA56B";
 
@@ -21,29 +32,105 @@ class Picacg extends ComicSource {
         return Convert.hmacString(s, h, 'sha256')
     }
 
-    buildHeaders(method, path, token) {
+    get baseUrl() {
+        let url = this.loadSetting('base_url')
+        if (typeof url !== 'string' || url.trim() === '' || url === 'undefined' || url === 'null') {
+            url = Picacg.defaultApiUrl
+        }
+        return url.trim().replace(/\/+$/, '')
+    }
+
+    // 旧版 picaapi.picacomic.com 只认旧 App 头(带 api-key / app-version 2.2.1.3.3.4),
+    // 新域名只认 2025 网页/客户端头。自定义反代默认走新版头, 可在设置里切回旧版。
+    isLegacyHeaders(baseUrl) {
+        let style = this.loadSetting('apiStyle') || 'auto'
+        if (style === 'legacy') return true
+        if (style === 'web') return false
+        // 不使用浏览器/Node 专有的 URL 全局 (Venera 的 JS 引擎不保证提供)
+        let host = String(baseUrl || this.baseUrl || "")
+            .replace(/^https?:\/\//i, "")
+            .split("/")[0]
+            .split(":")[0]
+            .toLowerCase()
+        return host === "picaapi.picacomic.com" || host === "www.picacomic.com" || host === "picacomic.com"
+    }
+
+    buildHeaders(method, path, token, baseUrl) {
         let uuid = createUuid()
         let nonce = uuid.replace(/-/g, '')
         let time = (new Date().getTime() / 1000).toFixed(0)
         let signature = this.createSignature(path, nonce, time, method.toUpperCase())
-        return {
+        let quality = this.loadSetting('imageQuality') || "original"
+        if (this.isLegacyHeaders(baseUrl)) {
+            return {
+                "api-key": "C69BAF41DA5ABD1FFEDC6D2FEA56B",
+                "accept": "application/vnd.picacomic.com.v1+json",
+                "app-channel": this.loadSetting('appChannel') || "3",
+                "authorization": token ?? "",
+                "time": time,
+                "nonce": nonce,
+                "app-version": "2.2.1.3.3.4",
+                "app-uuid": "defaultUuid",
+                "image-quality": quality,
+                "app-platform": "android",
+                "app-build-version": "45",
+                "Content-Type": "application/json; charset=UTF-8",
+                "user-agent": "okhttp/3.8.1",
+                "version": "v1.5.4",
+                "signature": signature,
+                "http_client": "dart:io",
+            }
+        }
+        // 2025 新版签名请求头 (与 PicaComic-Api-Java 2026 / PicaWeb2025 对齐)
+        let headers = {
             "api-key": "C69BAF41DA5ABD1FFEDC6D2FEA56B",
             "accept": "application/vnd.picacomic.com.v1+json",
-            "app-channel": this.loadSetting('appChannel') || "3",
-            "authorization": token ?? "",
+            "app-channel": "1",
             "time": time,
             "nonce": nonce,
-            "app-version": "2.2.1.3.3.4",
-            "app-uuid": "defaultUuid",
-            "image-quality": this.loadSetting('imageQuality') || "original",
+            "app-version": "20251017",
+            "app-uuid": "webUUIDv2",
+            "image-quality": quality,
             "app-platform": "android",
-            "app-build-version": "45",
             "Content-Type": "application/json; charset=UTF-8",
-            "user-agent": "okhttp/3.8.1",
-            "version": "v1.5.4",
             "signature": signature,
             "http_client": "dart:io",
         }
+        if (token) headers["authorization"] = token
+        return headers
+    }
+
+    // 统一鉴权 GET/POST: 401 时自动用保存的账号重登并重试一次
+    async getWithAuth(path) {
+        let res = await Network.get(
+            `${this.baseUrl}/${path}`,
+            this.buildHeaders('GET', path, this.loadData('token'))
+        )
+        if (res.status === 401) {
+            await this.account.reLogin()
+            res = await Network.get(
+                `${this.baseUrl}/${path}`,
+                this.buildHeaders('GET', path, this.loadData('token'))
+            )
+        }
+        return res
+    }
+
+    async postWithAuth(path, body) {
+        let res = await Network.post(
+            `${this.baseUrl}/${path}`,
+            this.buildHeaders('POST', path, this.loadData('token')),
+            body ?? '{}'
+        )
+        if (res.status === 401) {
+            await this.account.reLogin()
+            res = await Network.post(
+                `${this.baseUrl}/${path}`,
+                this.buildHeaders('POST', path, this.loadData('token')),
+                body ?? '{}'
+            )
+        }
+        return res
     }
 
     account = {
@@ -125,16 +212,6 @@ class Picacg extends ComicSource {
             }
         }
         return comics
-    }
-
-    // API 地址统一出口：设置项被清空/未初始化时回落到默认地址，
-    // 否则 ${this.baseUrl}/... 会拼出 "undefined/comics/..." 这种非法 URL。
-    get baseUrl() {
-        let url = this.loadSetting('base_url')
-        if (typeof url !== 'string' || url.trim() === '' || url === 'undefined' || url === 'null') {
-            url = Picacg.defaultApiUrl
-        }
-        return url.trim().replace(/\/+$/, '')
     }
 
     // 哔咔首页四个专题(大家都在看/大濕推薦/那年今天/官方都在看)是 collections, 不是 categories,
@@ -604,7 +681,6 @@ class Picacg extends ComicSource {
             let epsLoader = async () => {
                 let eps = new Map();
                 let i = 1;
-                let j = 1;
                 let allEps = [];
                 while (true) {
                     let res = await Network.get(
@@ -623,9 +699,11 @@ class Picacg extends ComicSource {
                     i++;
                 }
                 allEps.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-                allEps.forEach(e => {
-                    eps.set(j.toString(), e.title ?? `Chapter ${j}`);
-                    j++;
+                allEps.forEach((e, idx) => {
+                    // /comics/{id}/order/{order}/pages 使用的是章节的 order 字段, 不是数组下标。
+                    // 旧实现用 1..N 作为 key, 章节 order 非连续/不从 1 开始时图片会串章或 404。
+                    let key = (e.order !== undefined && e.order !== null && e.order !== "") ? String(e.order) : String(idx + 1);
+                    eps.set(key, e.title ?? `Chapter ${key}`);
                 });
                 return eps;
             }
@@ -720,11 +798,7 @@ class Picacg extends ComicSource {
             }
         },
         likeComic: async (id, isLike) =>  {
-            var res = await Network.post(
-                `${this.baseUrl}/comics/${id}/like`,
-                this.buildHeaders('POST', `comics/${id}/like`, this.loadData('token')),
-                {}
-            );
+            var res = await this.postWithAuth(`comics/${id}/like`, '{}');
             if (res.status !== 200) {
                 throw 'Invalid status code: ' + res.status
             }
@@ -779,10 +853,7 @@ class Picacg extends ComicSource {
             let maxPage = 1
 
             if(replyTo) {
-                let res = await Network.get(
-                    `${this.baseUrl}/comments/${replyTo}/childrens?page=${page}`,
-                    this.buildHeaders('GET', `comments/${replyTo}/childrens?page=${page}`, this.loadData('token'))
-                )
+                let res = await this.getWithAuth(`comments/${replyTo}/childrens?page=${page}`)
                 if (res.status !== 200) {
                     throw 'Invalid status code: ' + res.status
                 }
@@ -790,10 +861,7 @@ class Picacg extends ComicSource {
                 comments = parseCommentList(data.data?.comments?.docs)
                 maxPage = data.data?.comments?.pages ?? 1
             } else {
-                let res = await Network.get(
-                    `${this.baseUrl}/comics/${comicId}/comments?page=${page}`,
-                    this.buildHeaders('GET', `comics/${comicId}/comments?page=${page}`, this.loadData('token'))
-                )
+                let res = await this.getWithAuth(`comics/${comicId}/comments?page=${page}`)
                 if (res.status !== 200) {
                     throw 'Invalid status code: ' + res.status
                 }
@@ -809,25 +877,15 @@ class Picacg extends ComicSource {
         // 发送评论, 返回任意值表示成功
         // 注意签名 path 不能带前导 `/` (与官方客户端一致: `comments/xxx`), 否则签名错误
         sendComment: async (comicId, subId, content, replyTo) => {
+            let body = JSON.stringify({ content: content })
+            let res
             if(replyTo) {
-                let res = await Network.post(
-                    `${this.baseUrl}/comments/${replyTo}`,
-                    this.buildHeaders('POST', `comments/${replyTo}`, this.loadData('token')),
-                    JSON.stringify({
-                        content: content
-                    })
-                )
+                res = await this.postWithAuth(`comments/${replyTo}`, body)
                 if (res.status !== 200) {
                     throw 'Invalid status code: ' + res.status
                 }
             } else {
-                let res = await Network.post(
-                    `${this.baseUrl}/comics/${comicId}/comments`,
-                    this.buildHeaders('POST', `comics/${comicId}/comments`, this.loadData('token')),
-                    JSON.stringify({
-                        content: content
-                    })
-                )
+                res = await this.postWithAuth(`comics/${comicId}/comments`, body)
                 if (res.status !== 200) {
                     throw 'Invalid status code: ' + res.status
                 }
@@ -835,11 +893,7 @@ class Picacg extends ComicSource {
             return 'ok'
         },
         likeComment: async (comicId, subId, commentId, isLike) => {
-            let res = await Network.post(
-                `${this.baseUrl}/comments/${commentId}/like`,
-                this.buildHeaders('POST', `comments/${commentId}/like`, this.loadData('token')),
-                '{}'
-            )
+            let res = await this.postWithAuth(`comments/${commentId}/like`, '{}')
             if (res.status !== 200) {
                 throw 'Invalid status code: ' + res.status
             }
@@ -873,6 +927,16 @@ class Picacg extends ComicSource {
             type: "input",
             validator: null,
             default: Picacg.defaultApiUrl,
+        },
+        apiStyle: {
+            type: 'select',
+            title: 'API签名方案',
+            options: [
+                { value: 'auto', text: '自动 (按域名选择)' },
+                { value: 'web', text: '新版 2025 (go2778 等新域名)' },
+                { value: 'legacy', text: '旧版 App (旧反代)' },
+            ],
+            default: 'auto',
         },
         'imageQuality': {
             type: 'select',
@@ -931,11 +995,7 @@ class Picacg extends ComicSource {
                     throw 'Not logged in'
                 }
                 let base = this.baseUrl
-                let res = await Network.post(
-                    `${base}/users/punch-in`,
-                    this.buildHeaders('POST', 'users/punch-in', this.loadData('token')),
-                    '{}'
-                )
+                let res = await this.postWithAuth('users/punch-in', '{}')
                 if (res.status !== 200) {
                     throw 'Invalid status code: ' + res.status
                 }

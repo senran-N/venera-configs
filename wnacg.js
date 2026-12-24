@@ -53,25 +53,36 @@
 class Wnacg extends ComicSource {
     name = "紳士漫畫"
     key = "wnacg"
-    version = "2.0.2"
+    version = "2.1.0"
     minAppVersion = "1.6.0"
     url = "https://cdn.jsdelivr.net/gh/senran-N/venera-configs@main/wnacg.js"
 
     static UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
     // 內置鏡像（發布頁失效時的最後防線）
+    // 2026-12 發布頁(wacglink.com)最新公布的線路在前, 舊域作為兜底 (均實測可打開首頁)
     static DEFAULT_DOMAINS = [
+        "www.wnbooks.shop",
+        "www.wndoujin.shop",
+        "www.wnacghub.shop",
+        "www.wnadult.shop",
+        "www.cloudwn.shop",
+        "www.wnmanga.shop",
+        "www.wnacg.buzz",
+        "www.wnacg.site",
         "www.wnacg.com",
         "www.wnacg.ru",
         "www.wn10.cfd",
         "www.wn10.shop",
     ]
 
-    // 官方地址發布頁（按順序嘗試）
+    // 官方地址發布頁（按順序嘗試; wnacg01/02/wn01 現均 301 到 wnacglink.com）
     static ANNOUNCE_URLS = [
         "https://wnacg01.link/",
         "https://wnacg02.link/",
         "https://wn01.link/",
+        "https://wnacglink.com/",
+        "https://wnacglink.net/",
     ]
 
     static _domainCache = null
@@ -511,17 +522,27 @@ class Wnacg extends ComicSource {
                     let m = /^https?:\/\/([^\/]+)/i.exec(href)
                     if (!m) continue
                     let host = m[1].toLowerCase()
-                    if (/google|cdn-cgi|email-protection|w3\.org|juicyads|yandex/.test(host)) continue
+                    if (/google|cdn-cgi|email-protection|w3\.org|juicyads|yandex|t\.me|kestrelsync|wnacglink/.test(host)) continue
                     if (discovered.indexOf(host) < 0) discovered.push(host)
                 }
                 doc.dispose()
+                // 2026-11 起發布頁改版: 線路改為內嵌 JSON (sites:[{url:"https://www.xxx"}]) + 點擊複製,
+                // 不再有 <a href="https://鏡像">, 舊解析永遠發現不到新域名。這裡同時掃描整頁 URL。
+                let body = res.body || ""
+                let urlRe = /https?:\/\/([a-z0-9][a-z0-9.-]*\.[a-z]{2,})/gi
+                let mm
+                while ((mm = urlRe.exec(body)) !== null) {
+                    let host = mm[1].toLowerCase()
+                    if (/google|gstatic|cdn-cgi|email-protection|w3\.org|juicyads|yandex|t\.me|kestrelsync|wnacglink|cloudflare|jsdelivr|github/.test(host)) continue
+                    if (discovered.indexOf(host) < 0) discovered.push(host)
+                }
                 if (discovered.length > 0) break
             } catch (e) { /* 換下一個發布頁 */ }
         }
 
-        // 候選 = 內置 + 發布頁發現；驗證首頁特徵後才保留
-        let candidates = Wnacg.DEFAULT_DOMAINS.slice()
-        for (let d of discovered) {
+        // 候選 = 發布頁發現的線路優先 + 內置兜底；驗證首頁特徵後才保留
+        let candidates = discovered.slice()
+        for (let d of Wnacg.DEFAULT_DOMAINS) {
             if (candidates.indexOf(d) < 0) candidates.push(d)
         }
 
@@ -823,11 +844,14 @@ class Wnacg extends ComicSource {
         load: async (keyword, options, page) => {
             options = options || []
             let sort = options[0] || "create_time_DESC"
-            if (["create_time_DESC", "create_time_ASC", "comment", "favorite"].indexOf(sort) < 0) {
+            if (["create_time_DESC", "create_time_ASC", "comment", "favorite",
+                "heat_day_DESC", "heat_week_DESC", "heat_month_DESC", "heat_year_DESC"].indexOf(sort) < 0) {
                 sort = "create_time_DESC"
             }
+            // 站內搜索範圍參數: f=_all 全部 / f=tags 標籤 (實測 f=tag 會被服務端忽略回退到全部)
             let field = options[1] || "_all"
-            if (["_all", "tag"].indexOf(field) < 0) field = "_all"
+            if (field === "tag") field = "tags"
+            if (["_all", "tags"].indexOf(field) < 0) field = "_all"
 
             let path = `/search/?q=${encodeURIComponent(keyword)}&f=${field}&s=${sort}&syn=yes`
             if (page && page > 1) path += `&p=${page}`
@@ -859,6 +883,10 @@ class Wnacg extends ComicSource {
                     "create_time_ASC-最早",
                     "comment-最多評論",
                     "favorite-最多收藏",
+                    "heat_day_DESC-今日熱門",
+                    "heat_week_DESC-本週熱門",
+                    "heat_month_DESC-本月熱門",
+                    "heat_year_DESC-今年熱門",
                 ],
             },
             {
@@ -866,7 +894,7 @@ class Wnacg extends ComicSource {
                 label: "範圍",
                 options: [
                     "_all-全部",
-                    "tag-標籤",
+                    "tags-標籤",
                 ],
             },
         ],
@@ -1055,13 +1083,12 @@ class Wnacg extends ComicSource {
                     let description = descEl ? this._clean(descEl.text) : ""
                     if (description === "暫無簡介" || description === "无简介") description = ""
 
-                    let author = uploader
+                    // 原站無獨立作者欄位: 從標題首個 [xxx] 取作者, 不再把上傳者誤標成作者
+                    let author = ""
+                    let am = /\[([^\[\]]+)\]/.exec(title)
+                    if (am) author = am[1].trim()
                     if (author) tags.set("作者", [author])
-                    if (!author) {
-                        let am = /\[([^\[\]]+)\]/.exec(title)
-                        if (am) author = am[1].trim()
-                        if (author) tags.set("作者", [author])
-                    }
+                    if (uploader) tags.set("上傳者", [uploader])
 
                     // 章節：原站多為單畫廊
                     let chapters = new Map()
@@ -1305,8 +1332,25 @@ class Wnacg extends ComicSource {
                     }
                 }
             }
-            // 標籤/作者/編號：走站內搜索（原站標籤頁由 category 入口承載，搜索更通用）
-            return { page: "search", keyword: tag }
+            // 標籤：走站內真正的標籤歸檔頁 /albums-index-tag-<tag>.html（精確標籤、20 條/頁，
+            // 可由 categoryComics.load 直接承載並支持 -page-N-tag- 翻頁）。
+            // 舊實現返回 { page: "search", keyword: tag } 缺少 attributes，Venera 解析不到跳轉目標 →
+            // 點標籤無反應/搜索為空，這就是「標籤搜索失效」的原因。
+            if (namespace === "標籤" || /^tags?$/i.test(namespace)) {
+                let path = `/albums-index-tag-${encodeURIComponent(tag)}.html`
+                return {
+                    page: "category",
+                    attributes: { category: tag, param: path },
+                }
+            }
+            // 作者/上傳者/編號/其他：走站內搜索（全範圍）
+            return {
+                page: "search",
+                attributes: {
+                    keyword: tag,
+                    options: ["create_time_DESC", "_all"],
+                },
+            }
         },
 
         idMatch: "^(?:wnacg-?)?(?:aid-?)?(\\d{1,8})$",
@@ -1317,7 +1361,15 @@ class Wnacg extends ComicSource {
                 "wnacg.ru", "www.wnacg.ru",
                 "wn10.cfd", "www.wn10.cfd",
                 "wn10.shop", "www.wn10.shop",
-                "wnacg01.link", "wnacg02.link",
+                "wnbooks.shop", "www.wnbooks.shop",
+                "wndoujin.shop", "www.wndoujin.shop",
+                "wnacghub.shop", "www.wnacghub.shop",
+                "wnadult.shop", "www.wnadult.shop",
+                "cloudwn.shop", "www.cloudwn.shop",
+                "wnmanga.shop", "www.wnmanga.shop",
+                "wnacg.buzz", "www.wnacg.buzz",
+                "wnacg.site", "www.wnacg.site",
+                "wnacg01.link", "wnacg02.link", "wnacglink.com", "wnacglink.net",
             ],
             linkToId: (url) => {
                 let m = /-aid-(\d+)/.exec(url || "")

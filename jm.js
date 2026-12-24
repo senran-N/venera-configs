@@ -7,7 +7,7 @@ class JM extends ComicSource {
     // unique id of the source
     key = "jm"
 
-    version = "1.4.4"
+    version = "1.5.0"
 
     minAppVersion = "1.5.0"
 
@@ -20,19 +20,20 @@ class JM extends ComicSource {
 
     dailyCheckInInProgress = false
 
+    // 2026-12 官方 newsvr 下发列表: www.cdnbtd.net / www.cdnutc.cc / www.cdngwc.net / www.cdngwc.club
+    // (旧内置的 cdnhjk.net 与 cdngwc.cc 已下线, 首次刷新失败时会全部线路不可用)
     static fallbackServers = [
-        "www.cdnhjk.net",
-        "www.cdngwc.cc",
+        "www.cdnbtd.net",
+        "www.cdnutc.cc",
         "www.cdngwc.net",
         "www.cdngwc.club",
     ];
 
     // Current api domains (init'ed from fallback, refreshed from the official domain list).
     // Must be declared here so baseUrl works even before refreshApiDomains completes.
-    // Matches the official Server list (www.cdnutc.me is dead and no longer official).
     static apiDomains = [
-        "www.cdnhjk.net",
-        "www.cdngwc.cc",
+        "www.cdnbtd.net",
+        "www.cdnutc.cc",
         "www.cdngwc.net",
         "www.cdngwc.club",
     ];
@@ -64,7 +65,14 @@ class JM extends ComicSource {
     }
 
     overwriteApiDomains(domains) {
-        if (domains.length != 0) JM.apiDomains = domains
+        if (!Array.isArray(domains)) return
+        let cleaned = []
+        for (let d of domains) {
+            if (typeof d !== "string") continue
+            d = d.trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "")
+            if (d.length > 0 && cleaned.indexOf(d) < 0) cleaned.push(d)
+        }
+        if (cleaned.length != 0) JM.apiDomains = cleaned
     }
 
     overwriteImgUrl(url) {
@@ -179,10 +187,26 @@ class JM extends ComicSource {
             try {
                 let data = this.convertData(await res.text(), domainSecret)
                 let json = JSON.parse(data)
-                if (json["Server"]) {
+                let list = []
+                // 新版下发文件同时含 Server 与 jm3_Server(带线路名的二元组), 优先 Server
+                if (Array.isArray(json["Server"])) {
+                    list.push(...json["Server"])
+                }
+                if (list.length === 0 && Array.isArray(json["jm3_Server"])) {
+                    for (let item of json["jm3_Server"]) {
+                        if (Array.isArray(item) && typeof item[0] === "string") list.push(item[0])
+                    }
+                }
+                let cleaned = []
+                for (let d of list) {
+                    if (typeof d === "string" && d.trim().length > 0 && cleaned.indexOf(d.trim()) < 0) {
+                        cleaned.push(d.trim())
+                    }
+                }
+                if (cleaned.length > 0) {
                     title = "Update Success"
                     message = "\n"
-                    servers = json["Server"]
+                    servers = cleaned
                     this.saveData('domainCache', { domains: servers, ts: Date.now() })
                 }
             } catch (error) {
@@ -364,7 +388,7 @@ class JM extends ComicSource {
         return this.convertData(data, `${time}${kJmSecret}`)
     }
 
-    async post(url, body) {
+    async requestPost(url, body) {
         let time = Math.floor(Date.now() / 1000)
         let kJmSecret = "185Hcomic3PAPP7R"
         let res = await Network.post(url, {
@@ -376,24 +400,60 @@ class JM extends ComicSource {
                 let json = {}
                 try { json = JSON.parse(res.body) } catch (e) { /* ignore */ }
                 let message = json.errorMsg
-                if(message === "請先登入會員" && this.isLogged) {
-                    throw 'Login expired'
-                }
-                throw message ?? 'Invalid Status Code: ' + res.status
+                let raw = message === "請先登入會員" && this.isLogged ? 'Login expired' : (message ?? 'Invalid Status Code: ' + res.status)
+                let error = new Error(String(raw))
+                error.noFailover = true
+                error.raw = raw
+                throw error
             }
-            throw 'Invalid Status Code: ' + res.status
+            throw new Error('Invalid Status Code: ' + res.status)
         }
         let json
         try {
             json = JSON.parse(res.body)
         } catch (e) {
-            throw 'Invalid Response'
+            // 分流返回 html/空页, 换下一条线路再试
+            throw new Error('Invalid Response')
         }
         let data = json.data
         if(typeof data !== 'string') {
-            throw 'Invalid Data'
+            let error = new Error('Invalid Data')
+            error.noFailover = true
+            error.raw = 'Invalid Data'
+            throw error
         }
         return this.convertData(data, `${time}${kJmSecret}`)
+    }
+
+    async post(url, body) {
+        let path = url.substring(url.indexOf('/', 8))
+        let domains = JM.apiDomains && JM.apiDomains.length > 0 ? JM.apiDomains : JM.fallbackServers
+        let start = parseInt(this.loadData('lastApiDomain'))
+        if (isNaN(start) || start < 0 || start >= domains.length) {
+            start = parseInt(this.loadSetting('apiDomain')) - 1
+        }
+        if (isNaN(start) || start < 0 || start >= domains.length) {
+            start = 0
+        }
+        let lastError = null
+        // 与 get 一致的线路故障转移: 当前分流超时/返回非 200 时切换下一条线路
+        for (let i = 0; i < domains.length; i++) {
+            let idx = (start + i) % domains.length
+            try {
+                let data = await this.requestPost(`https://${domains[idx]}${path}`, body)
+                if (idx !== start) {
+                    this.saveData('lastApiDomain', idx)
+                }
+                return data
+            } catch (error) {
+                if (error && error.noFailover) {
+                    if (error.raw !== undefined) throw error.raw
+                    throw error
+                }
+                lastError = error
+            }
+        }
+        throw lastError
     }
 
     async dailyCheckIn(isTask = false) {
@@ -740,23 +800,44 @@ class JM extends ComicSource {
          * @returns {Promise<{comics: Comic[], maxPage: number}>}
          */
         load: async (keyword, options, page) => {
-            keyword = keyword.trim()
+            keyword = (keyword ?? "").trim()
             keyword = encodeURIComponent(keyword)
             keyword = keyword.replace(/%20/g, '+')
-            let url = `${this.baseUrl}/search?search_query=${keyword}&o=${options[0]}`
+            options = Array.isArray(options) ? options : (options == null ? [] : [options])
+            let sort = options[0] ? String(options[0]).split("-")[0] : "mr"
+            // 旧实现无 optionList, 标签/分类跳转进来 options[0] 为 undefined, 拼出 o=undefined
+            if (["mr", "mv", "mv_m", "mv_w", "mv_t", "mp", "tf"].indexOf(sort) < 0) {
+                sort = "mr"
+            }
+            let url = `${this.baseUrl}/search?search_query=${keyword}&o=${sort}`
             if(page > 1) {
                 url += `&page=${page}`
             }
             let res = await this.get(url)
             let data = JSON.parse(res)
-            let total = data.total
-            let maxPage = Math.ceil(total / 80)
-            let comics = data.content.map((e) => this.parseComic(e))
+            let total = Number(data.total) || 0
+            let maxPage = Math.max(1, Math.ceil(total / 80))
+            let comics = (data.content ?? []).map((e) => this.parseComic(e))
             return {
                 comics: comics,
                 maxPage: maxPage
             }
         },
+        optionList: [
+            {
+                type: "select",
+                label: "排序",
+                options: [
+                    "mr-最新",
+                    "mv-總排行",
+                    "mv_m-月排行",
+                    "mv_w-周排行",
+                    "mv_t-日排行",
+                    "mp-最多圖片",
+                    "tf-最多喜歡",
+                ],
+            },
+        ],
 
         // provide options for search
         optionList: [
@@ -837,7 +918,7 @@ class JM extends ComicSource {
          * @returns {Promise<any>} - return any value to indicate success
          */
         addFolder: async (name) => {
-            await this.post(`${this.baseUrl}/favorite_folder`, `type=add&folder_name=${name}`)
+            await this.post(`${this.baseUrl}/favorite_folder`, `type=add&folder_name=${encodeURIComponent(name)}`)
         },
         /**
          * delete a folder
@@ -879,7 +960,9 @@ class JM extends ComicSource {
          * @returns {Promise<ComicDetails>}
          */
         loadInfo: async (id) => {
-            if (id.startsWith('jm')) {
+            id = String(id ?? "").trim()
+            // 兼容大小写前缀: JM123 / jm123 / 123
+            if (/^jm/i.test(id)) {
                 id = id.substring(2)
             }
             let res = await this.get(`${this.baseUrl}/album?id=${id}`);
@@ -1089,7 +1172,7 @@ class JM extends ComicSource {
             return "ok"
         },
         // {string?} - regex string, used to identify comic id from user input
-        idMatch: "^(\\d+|jm\\d+)$",
+        idMatch: "^(\\d+|[jJ][mM]\\d+)$",
         /**
          * [Optional] Handle tag click event
          * @param namespace {string}
@@ -1113,82 +1196,78 @@ class JM extends ComicSource {
     console.log(setting1Value)
     ```
      */
-    settings = {
-        refreshDomains: {
-            title: "Refresh Domain List",
-            type: "callback",
-            buttonText: "Refresh",
-            callback: () => this.refreshApiDomains(true)
-        },
-        refreshDomainsOnStart: {
-            title: "Refresh Domain List on Startup",
-            type: "switch",
-            default: true,
-        },
-        apiDomain: {
-            title: "Api Domain",
-            type: "select",
-            options: [
-                {
-                    value: '1',
-                },
-                {
-                    value: '2',
-                },
-                {
-                    value: '3',
-                },
-                {
-                    value: '4',
-                },
-            ],
-            default: "1",
-        },
-        imageStream: {
-            title: "Image Stream",
-            type: "select",
-            options: [
-                {
-                    value: '1',
-                },
-                {
-                    value: '2',
-                },
-                {
-                    value: '3',
-                },
-                {
-                    value: '4',
-                },
-            ],
-            default: "1",
-        },
-        favoriteOrder: {
-            title: "Favorite Order",
-            type: "select",
-            options: [
-                {
-                    value: 'mr',
-                    text: 'Add Time',
-                },
-                {
-                    value: 'mp',
-                    text: 'Update Time',
-                }
-            ],
-            default: 'mr'
-        },
-        dailyCheckInTask: {
-            title: "Daily Check-in Task",
-            type: "switch",
-            default: false
-        },
-        dailyCheckIn: {
-            title: "Manual Check-In",
-            type: "callback",
-            buttonText: "Check-In",
-            callback: () => this.dailyCheckIn()
-        },
+    get settings() {
+        // 域名列表会在启动时由官方下发文件刷新, 选项必须动态生成,
+        // 否则刷新出 5 条线路后设置里仍只有 4 个硬编码选项
+        let domainList = (JM.apiDomains && JM.apiDomains.length > 0) ? JM.apiDomains : JM.fallbackServers
+        let domainOptions = domainList.map((d, i) => ({
+            value: String(i + 1),
+            text: `${i + 1}. ${d}`,
+        }))
+        return {
+            refreshDomains: {
+                title: "Refresh Domain List",
+                type: "callback",
+                buttonText: "Refresh",
+                callback: () => this.refreshApiDomains(true)
+            },
+            refreshDomainsOnStart: {
+                title: "Refresh Domain List on Startup",
+                type: "switch",
+                default: true,
+            },
+            apiDomain: {
+                title: "Api Domain",
+                type: "select",
+                options: domainOptions,
+                default: "1",
+            },
+            imageStream: {
+                title: "Image Stream",
+                type: "select",
+                options: [
+                    {
+                        value: '1',
+                    },
+                    {
+                        value: '2',
+                    },
+                    {
+                        value: '3',
+                    },
+                    {
+                        value: '4',
+                    },
+                ],
+                default: "1",
+            },
+            favoriteOrder: {
+                title: "Favorite Order",
+                type: "select",
+                options: [
+                    {
+                        value: 'mr',
+                        text: 'Add Time',
+                    },
+                    {
+                        value: 'mp',
+                        text: 'Update Time',
+                    }
+                ],
+                default: 'mr'
+            },
+            dailyCheckInTask: {
+                title: "Daily Check-in Task",
+                type: "switch",
+                default: false
+            },
+            dailyCheckIn: {
+                title: "Manual Check-In",
+                type: "callback",
+                buttonText: "Check-In",
+                callback: () => this.dailyCheckIn()
+            },
+        }
     }
 
     // [Optional] translations for the strings in this config
