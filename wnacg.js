@@ -53,7 +53,7 @@
 class Wnacg extends ComicSource {
     name = "紳士漫畫"
     key = "wnacg"
-    version = "2.1.0"
+    version = "2.2.0"
     minAppVersion = "1.6.0"
     url = "https://cdn.jsdelivr.net/gh/senran-N/venera-configs@main/wnacg.js"
 
@@ -1509,6 +1509,126 @@ class Wnacg extends ComicSource {
         return out
     }
 
+    // ===== 站點閱讀器加密頁面路徑解密 (對齊 reader.m.mini.2026092201.js) =====
+    static _imul32(a, b) {
+        if (Math.imul) return Math.imul(a, b) >>> 0
+        let ah = (a >>> 16) & 0xffff, al = a & 0xffff
+        let bh = (b >>> 16) & 0xffff, bl = b & 0xffff
+        let lo = al * bl
+        let mid = ((ah * bl + al * bh) % 65536) * 65536
+        return (lo + mid) >>> 0
+    }
+
+    static _fnv1a32(str) {
+        let h = 2166136261 >>> 0
+        for (let i = 0; i < str.length; i++) {
+            h = (h ^ str.charCodeAt(i)) >>> 0
+            h = Wnacg._imul32(h, 16777619)
+        }
+        return h >>> 0
+    }
+
+    static _hex8(n) {
+        let s = (n >>> 0).toString(16)
+        while (s.length < 8) s = "0" + s
+        return s
+    }
+
+    static _base64ToBytes(b64) {
+        const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        let s = String(b64 || "").replace(/[^A-Za-z0-9+/=]/g, "")
+        let bytes = []
+        let acc = 0, bits = 0
+        for (let i = 0; i < s.length; i++) {
+            let ch = s[i]
+            if (ch === "=") break
+            let v = abc.indexOf(ch)
+            if (v < 0) continue
+            acc = ((acc << 6) | v) & 0xffffff
+            bits += 6
+            if (bits >= 8) {
+                bits -= 8
+                bytes.push((acc >> bits) & 0xff)
+            }
+        }
+        return bytes
+    }
+
+    static _utf8FromBytes(bytes) {
+        let out = ""
+        let i = 0
+        while (i < bytes.length) {
+            let b = bytes[i++]
+            if (b < 0x80) {
+                out += String.fromCharCode(b)
+            } else if (b >= 0xc0 && b < 0xe0 && i < bytes.length) {
+                let b2 = bytes[i++] & 0x3f
+                out += String.fromCharCode(((b & 0x1f) << 6) | b2)
+            } else if (b >= 0xe0 && b < 0xf0 && i + 1 < bytes.length) {
+                let b2 = bytes[i++] & 0x3f
+                let b3 = bytes[i++] & 0x3f
+                out += String.fromCharCode(((b & 0x0f) << 12) | (b2 << 6) | b3)
+            } else if (b >= 0xf0 && i + 2 < bytes.length) {
+                let b2 = bytes[i++] & 0x3f
+                let b3 = bytes[i++] & 0x3f
+                let b4 = bytes[i++] & 0x3f
+                let cp = (((b & 0x07) << 18) | (b2 << 12) | (b3 << 6) | b4) - 0x10000
+                out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff))
+            }
+        }
+        return out
+    }
+
+    // 還原站點 reader.m.mini.js 的 _amDecodePath: base64 → xorshift32 密鑰流 XOR → utf8 路徑
+    static _decodePagePath(b64, k1, idx) {
+        let bytes = Wnacg._base64ToBytes(b64)
+        let x = (k1 ^ Wnacg._imul32(idx | 0, 2654435761)) >>> 0
+        if (x === 0) x = 0x9E3779B9
+        let plain = []
+        for (let j = 0; j < bytes.length; j++) {
+            x = (x ^ ((x << 13) >>> 0)) >>> 0
+            x = (x ^ (x >>> 17)) >>> 0
+            x = (x ^ ((x << 5) >>> 0)) >>> 0
+            plain.push((bytes[j] ^ (x & 0xff)) & 0xff)
+        }
+        return Wnacg._utf8FromBytes(plain)
+    }
+
+    _decodeEncryptedPages(data, baseLen) {
+        try {
+            if (!data || !data.h_sig || !Array.isArray(data.p_enc) || data.p_enc.length === 0) return []
+            let hMap = Array.isArray(data.h_map) ? data.h_map : []
+            let host = String(this.baseUrl || "")
+                .replace(/^https?:\/\//i, "")
+                .split("/")[0]
+                .split(":")[0]
+                .toLowerCase()
+                .replace(/\.+$/, "")
+            if (host.indexOf("www.") === 0) host = host.slice(4)
+            // salts 來自站點 reader.m.mini.2026092201.js 的 _amDc 字符碼陣列
+            const saltA = "rM9#kL2$vP7!qX4"
+            const saltB = "wN5@cG8^tB3&zH6"
+            let k1 = Wnacg._fnv1a32(host + "|" + saltA)
+            let sig = Wnacg._hex8(Wnacg._fnv1a32(host + "|" + saltB))
+            if (sig !== String(data.h_sig).toLowerCase()) return []
+            let out = []
+            for (let j = 0; j < data.p_enc.length; j++) {
+                let pair = data.p_enc[j]
+                if (!Array.isArray(pair)) continue
+                let hIdx = pair[0] | 0
+                let b64 = pair[1] || ""
+                let path = Wnacg._decodePagePath(b64, k1, baseLen + j)
+                if (!path) continue
+                let full = String(hMap[hIdx] || "") + path
+                if (!full) continue
+                out.push(this._normImg(full))
+            }
+            return out
+        } catch (e) {
+            return []
+        }
+    }
+
     // 主數據源: /photos-item-aid-N.html 的 mReader.initData JSON
     async _imagesFromItem(id) {
         try {
@@ -1517,7 +1637,18 @@ class Wnacg extends ComicSource {
             if (jsonStr) {
                 let json = this._tryJson(jsonStr)
                 if (json && Array.isArray(json.page_url)) {
-                    return this._dedupeImages(json.page_url.map((u) => this._normImg(String(u))))
+                    let images = this._dedupeImages(json.page_url.map((u) => this._normImg(String(u))))
+                    if (Array.isArray(json.p_enc) && json.p_enc.length > 0) {
+                        // 2026-12 站點改版: page_url 只明文給前 3 頁, 其餘頁面路徑在 p_enc 中加密,
+                        // 站點閱讀器用 h_map / h_sig 現場解密。不解密的話閱讀器永遠只顯示 3 頁
+                        // (而預覽縮略圖頁未加密, 所以預覽能看到全部)。
+                        let extra = this._decodeEncryptedPages(json, images.length)
+                        if (extra.length === 0) return []
+                        images = this._dedupeImages(images.concat(extra))
+                        let expected = Array.isArray(json.page_size) ? json.page_size.length : 0
+                        if (expected > 0 && images.length < expected) return []
+                    }
+                    return images
                 }
             }
             // 正則兜底

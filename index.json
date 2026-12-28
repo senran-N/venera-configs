@@ -28,7 +28,7 @@
         "name": "紳士漫畫",
         "fileName": "wnacg.js",
         "key": "wnacg",
-        "version": "2.1.0",
+        "version": "2.2.0",
         "description": "紳士漫畫漫畫源, 自動探測並切換鏡像域名, 支持評論/收藏"
     }
 ]
