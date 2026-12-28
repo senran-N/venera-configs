@@ -7,7 +7,7 @@ class JM extends ComicSource {
     // unique id of the source
     key = "jm"
 
-    version = "1.5.0"
+    version = "1.5.1"
 
     minAppVersion = "1.5.0"
 
@@ -379,11 +379,24 @@ class JM extends ComicSource {
             // 分流返回了 html/空页, 换下一条线路再试
             throw new Error('Invalid Response')
         }
-        let data = json.data
-        if(typeof data !== 'string') {
-            let error = new Error('Invalid Data')
-            error.noFailover = true
+        // 业务错误 (HTTP 200 但 code != 200 / 带 errorMsg) 统一按错误处理
+        let apiMsg = json && (json.errorMsg || json.msg)
+        if (json && json.code !== undefined && Number(json.code) !== 200) {
+            let code = Number(json.code)
+            let raw = apiMsg || ('Invalid Code: ' + json.code)
+            let error = new Error(code === 401 && raw === "請先登入會員" && this.isLogged ? 'Login expired' : raw)
+            error.noFailover = code === 401
             throw error
+        }
+        let data = json ? json.data : undefined
+        if (typeof data !== 'string') {
+            // 2026-12 实测: 部分镜像对新上架作品尚未同步, 返回 HTTP 200 + {"code":200,"data":[]}。
+            // 旧实现把它标成 noFailover → 默认第一线路 www.cdnbtd.net 直接报 Invalid Data,
+            // 不会切到已同步的 cdnutc.cc / cdngwc.net / cdngwc.club。
+            // 这里允许故障转移到其他镜像; 全部线路都拿不到时才抛出明确提示。
+            throw new Error(Array.isArray(data) && data.length === 0
+                ? 'Invalid Data: 作品不存在或镜像尚未同步'
+                : 'Invalid Data')
         }
         return this.convertData(data, `${time}${kJmSecret}`)
     }
@@ -415,12 +428,23 @@ class JM extends ComicSource {
             // 分流返回 html/空页, 换下一条线路再试
             throw new Error('Invalid Response')
         }
-        let data = json.data
-        if(typeof data !== 'string') {
-            let error = new Error('Invalid Data')
-            error.noFailover = true
-            error.raw = 'Invalid Data'
+        let apiMsg = json && (json.errorMsg || json.msg)
+        if (json && json.code !== undefined && Number(json.code) !== 200) {
+            let code = Number(json.code)
+            let raw = apiMsg || ('Invalid Code: ' + json.code)
+            if (code === 401 && raw === "請先登入會員" && this.isLogged) raw = 'Login expired'
+            let error = new Error(String(raw))
+            error.noFailover = code === 401
+            error.raw = raw
             throw error
+        }
+        let data = json ? json.data : undefined
+        if (typeof data !== 'string') {
+            // 与 requestGet 一致: 镜像未同步(data:[])时允许切换到其他线路重试,
+            // 不能因 noFailover 卡死在第一条线路上
+            throw new Error(Array.isArray(data) && data.length === 0
+                ? 'Invalid Data: 作品不存在或镜像尚未同步'
+                : 'Invalid Data')
         }
         return this.convertData(data, `${time}${kJmSecret}`)
     }
