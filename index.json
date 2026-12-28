@@ -30,5 +30,12 @@
         "key": "wnacg",
         "version": "2.2.1",
         "description": "紳士漫畫漫畫源, 自動探測並切換鏡像域名, 支持評論/收藏"
+    },
+    {
+        "name": "拷貝漫畫",
+        "fileName": "copymanga.js",
+        "key": "copymanga",
+        "version": "1.0.0",
+        "description": "拷貝漫畫（CopyManga）漫畫源，免登錄瀏覽閱讀，支持多漢化組章節、評論與自動切換線路"
     }
 ]
