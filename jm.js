@@ -7,7 +7,7 @@ class JM extends ComicSource {
     // unique id of the source
     key = "jm"
 
-    version = "1.5.2"
+    version = "1.6.0"
 
     minAppVersion = "1.5.0"
 
@@ -42,6 +42,9 @@ class JM extends ComicSource {
     static domainCacheTtl = 12 * 3600 * 1000
 
     static imageUrl = "https://cdn-msp.jmapinodeudzn.net"
+
+    // 2026-12-29 從官方 /categories 接口提取的分類與標籤塊快照（離線/首次啟動兜底）
+    static FALLBACK_CATEGORIES = {"categories":[{"id":0,"name":"最新A漫","slug":"","total_albums":0},{"id":"1","name":"同人","slug":"doujin","type":"slug","total_albums":"362662","sub_categories":[{"CID":"1","name":"漢化","slug":"chinese"},{"CID":"2","name":"日語","slug":"japanese"},{"CID":"3","name":"CG圖集","slug":"CG"},{"CID":"20","name":"禁漫去碼","slug":"no_mosaic"},{"CID":"23","name":"禁漫上色","slug":"coloring"}]},{"id":"2","name":"單本","slug":"single","type":"slug","total_albums":"43797","sub_categories":[{"CID":"5","name":"漢化","slug":"chinese"},{"CID":"6","name":"日語","slug":"japanese"},{"CID":"12","name":"青年漫","slug":"youth"},{"CID":"21","name":"禁漫去碼","slug":"no_mosaic"},{"CID":"24","name":"禁漫上色","slug":"coloring"}]},{"id":"3","name":"短篇","slug":"short","type":"slug","total_albums":"122213","sub_categories":[{"CID":"7","name":"漢化","slug":"chinese"},{"CID":"8","name":"日語","slug":"japanese"},{"CID":"22","name":"禁漫去碼","slug":"no_mosaic"},{"CID":"25","name":"禁漫上色","slug":"coloring"}]},{"id":"4","name":"其他類","slug":"another","type":"slug","total_albums":"53611","sub_categories":[{"CID":"9","name":"其他漫畫","slug":"other"},{"CID":"10","name":"3D","slug":"3d"},{"CID":"11","name":"角色扮演","slug":"cosplay"}]},{"id":"5","name":"韓漫","slug":"hanman","type":"slug","total_albums":"134526","sub_categories":[{"CID":"19","name":"漢化","slug":"chinese"}]},{"id":"6","name":"English Manga","slug":"meiman","type":"slug","total_albums":"397294","sub_categories":[{"CID":"13","name":"IRODORI","slug":"irodori"},{"CID":"14","name":"FAKKU","slug":"fakku"},{"CID":"15","name":"18scan","slug":"18scan"},{"CID":"16","name":"Manhwa","slug":"manhwa"},{"CID":"17","name":"Comic","slug":"comic"},{"CID":"18","name":"Other","slug":"other"}]},{"id":"7","name":"Cosplay","slug":"another_cosplay","type":"search","total_albums":0},{"id":"8","name":"3D","type":"search","slug":"3D","total_albums":0},{"id":"9","name":"禁漫漢化組","type":"search","slug":"禁漫漢化組","total_albums":0}],"blocks":[{"title":"主題A漫","content":["劇情向","校園","純愛","人妻","師生","近親","百合","YAOI","性轉","NTR","偽娘","癡女","全彩","女性向"]},{"title":"角色 / 扮演","content":["蘿莉","禦姐","熟女","正太","巨乳","貧乳","女王","教師","女僕","護士","泳裝","眼鏡","連褲襪","其他制服","兔女郎"]},{"title":"特殊PLAY","content":["群交","足交","SM","肛交","阿黑顏","藥物","扶他","調教","野外露出","催眠","自慰","觸手","獸交"]},{"title":"其他","content":["CG集","重口","獵奇","非H","血腥暴力"]}]}
 
     static ua = "Mozilla/5.0 (Linux; Android 10; K; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0.0.0 Mobile Safari/537.36"
 
@@ -163,6 +166,21 @@ class JM extends ComicSource {
             await this.refreshImgUrl(false)
         } catch (error) {
             // keep current/static image host
+        }
+        try {
+            let savedParts = this.loadData('categoryParts')
+            if (Array.isArray(savedParts) && savedParts.length > 0) this.category.parts = savedParts
+        } catch (error) { /* ignore */ }
+        try {
+            let res = await this.get(`${this.baseUrl}/categories`)
+            let data = JSON.parse(res)
+            let parts = this._buildCategoryParts(data)
+            if (parts.length > 0) {
+                this.category.parts = parts
+                this.saveData('categoryParts', parts)
+            }
+        } catch (error) {
+            // 分類刷新失敗不影響主流程，保留快照/緩存
         }
     }
 
@@ -321,7 +339,7 @@ class JM extends ComicSource {
      * @param url {string}
      * @returns {Promise<string>}
      */
-    async get(url) {
+    async get(url, skipCurrent = false) {
         let path = url.substring(url.indexOf('/', 8))
         let domains = JM.apiDomains && JM.apiDomains.length > 0 ? JM.apiDomains : JM.fallbackServers
         let start = parseInt(this.loadData('lastApiDomain'))
@@ -330,6 +348,9 @@ class JM extends ComicSource {
         }
         if (isNaN(start) || start < 0 || start >= domains.length) {
             start = 0
+        }
+        if (skipCurrent) {
+            start = (start + 1) % domains.length
         }
         let lastError = null
         // try the current line first, then rotate through the rest (anti-blocking failover)
@@ -605,179 +626,181 @@ class JM extends ComicSource {
         }
     ]
 
-    // categories
-    category = {
-        /// title of the category page, used to identify the page, it should be unique
-        title: "禁漫天堂",
-        parts: [
+    // 把官方 /categories 返回的 categories(slug/search) + blocks(標籤塊) 轉成 category.parts
+    // 關鍵: 主分類(type=slug)走 /categories/filter 的 c=slug; 標籤與 type=search 分類走 /search?search_query=
+    // (實測把中文標籤名塞進 c= 會被服務端忽略並返回同一個默認混合列表, 導致切換分類完全沒效果)
+    _buildCategoryParts(data) {
+        let parts = [
             {
                 name: "每週必看",
                 type: "fixed",
                 categories: ["每週必看"],
                 itemType: "category",
-            },
-            {
-                name: "成人A漫",
+            }
+        ];
+        if (!data || typeof data !== 'object') return parts;
+
+        let topCats = [], topParams = [];
+        if (Array.isArray(data.categories)) {
+            for (let c of data.categories) {
+                if (!c || typeof c !== 'object') continue;
+                let label = String(c.name || c.slug || "").trim();
+                if (!label) continue;
+                topCats.push(label);
+                if (c.type === "search") {
+                    // type=search 的分類用 name 做搜索詞 (實測用 slug 如 another_cosplay 搜不到)
+                    topParams.push("search:" + encodeURIComponent(label));
+                } else {
+                    topParams.push(String(c.slug || ""));
+                }
+            }
+        }
+        if (topCats.length > 0) {
+            parts.push({
+                name: "分類",
                 type: "fixed",
-                categories: ["最新A漫", "同人", "單本", "短篇", "其他類", "韓漫", "美漫", "Cosplay", "3D", "禁漫漢化組"],
+                categories: topCats,
+                categoryParams: topParams,
                 itemType: "category",
-                categoryParams: [
-                    "0",
-                    "doujin",
-                    "single",
-                    "short",
-                    "another",
-                    "hanman",
-                    "meiman",
-                    "another_cosplay",
-                    "3D",
-                    "禁漫漢化組"
-                ],
-            },
-            {
-                name: "主題A漫",
-                type: "fixed",
-                categories: [
-                    '無修正',
-                    '劇情向',
-                    '青年漫',
-                    '校服',
-                    '純愛',
-                    '人妻',
-                    '教師',
-                    '百合',
-                    'Yaoi',
-                    '性轉',
-                    'NTR',
-                    '女裝',
-                    '癡女',
-                    '全彩',
-                    '女性向',
-                    '完結',
-                    '純愛',
-                    '禁漫漢化組'
-                ],
-                itemType: "search",
-            },
-            {
-                name: "角色扮演",
-                type: "fixed",
-                categories: [
-                    '御姐',
-                    '熟女',
-                    '巨乳',
-                    '貧乳',
-                    '女性支配',
-                    '教師',
-                    '女僕',
-                    '護士',
-                    '泳裝',
-                    '眼鏡',
-                    '連褲襪',
-                    '其他制服',
-                    '兔女郎'
-                ],
-                itemType: "search",
-            },
-            {
-                name: "特殊PLAY",
-                type: "fixed",
-                categories: [
-                    '群交',
-                    '足交',
-                    '束縛',
-                    '肛交',
-                    '阿黑顏',
-                    '藥物',
-                    '扶他',
-                    '調教',
-                    '野外露出',
-                    '催眠',
-                    '自慰',
-                    '觸手',
-                    '獸交',
-                    '亞人',
-                    '怪物女孩',
-                    '皮物',
-                    'ryona',
-                    '騎大車'
-                ],
-                itemType: "search",
-            },
-            {
-                name: "特殊PLAY",
-                type: "fixed",
-                categories: ['CG', '重口', '獵奇', '非H', '血腥暴力', '站長推薦'],
-                itemType: "search",
-            },
-        ],
-        // enable ranking page
+            });
+        }
+
+        let usedNames = new Set(parts.map(p => p.name));
+        if (Array.isArray(data.blocks)) {
+            for (let b of data.blocks) {
+                if (!b || !Array.isArray(b.content)) continue;
+                let tags = [];
+                for (let t of b.content) {
+                    let s = String(t || "").trim();
+                    if (s && tags.indexOf(s) < 0) tags.push(s);
+                }
+                if (tags.length === 0) continue;
+                let baseName = String(b.title || "標籤").trim() || "標籤";
+                let name = baseName, n = 2;
+                while (usedNames.has(name)) name = baseName + " " + (n++);
+                usedNames.add(name);
+                parts.push({
+                    name: name,
+                    type: "fixed",
+                    categories: tags,
+                    categoryParams: tags.map(t => "search:" + encodeURIComponent(t)),
+                    itemType: "category",
+                });
+            }
+        }
+        return parts;
+    }
+
+    // categories
+    category = {
+        title: "禁漫天堂",
+        parts: this._buildCategoryParts(JM.FALLBACK_CATEGORIES),
         enableRankingPage: true,
+    }
+
+    _validSort(o) {
+        let s = o ? String(o).split("-")[0] : "mr";
+        return ["mr", "mv", "mv_m", "mv_w", "mv_t", "mp", "tf"].indexOf(s) >= 0 ? s : "mr";
+    }
+
+    _validSortGroup() {
+        return {
+            label: "排序",
+            options: [
+                "mr-最新",
+                "mv-總排行",
+                "mv_m-月排行",
+                "mv_w-周排行",
+                "mv_t-日排行",
+                "mp-最多圖片",
+                "tf-最多喜歡",
+            ],
+        }
+    }
+
+    async _weekCategories() {
+        if (Array.isArray(this._weekCatsCache) && this._weekCatsCache.length > 0) return this._weekCatsCache;
+        let data = JSON.parse(await this.get(`${this.baseUrl}/week`));
+        let list = (data && Array.isArray(data.categories)) ? data.categories : [];
+        if (list.length > 0) this._weekCatsCache = list;
+        return list;
     }
 
     /// category comic loading related
     categoryComics = {
-        /**
-         * load comics of a category
-         * @param category {string} - category name
-         * @param param {string?} - category param
-         * @param options {string[]} - options from optionList
-         * @param page {number} - page number
-         * @returns {Promise<{comics: Comic[], maxPage: number}>}
-         */
         load: async (category, param, options, page) => {
-            if (category !== "每週必看") {
-                param ??= category
-                param = encodeURIComponent(param)
-                let res = await this.get(`${this.baseUrl}/categories/filter?o=${options[0]}&c=${param}&page=${page}`)
-                let data = JSON.parse(res)
-                let total = data.total
-                let maxPage = Math.ceil(total / 80)
-                let comics = data.content.map((e) => this.parseComic(e))
-                return {
-                    comics: comics,
-                    maxPage: maxPage
+            options = Array.isArray(options) ? options : (options == null ? [] : [options])
+            page = Number(page) || 1
+            let sort = this._validSort(options[0])
+
+            if (category === "每週必看") {
+                let type = options[1] ? String(options[1]).split("-")[0] : "manga"
+                if (["manga", "hanman", "another"].indexOf(type) < 0) type = "manga"
+                let weekId = options[0] ? String(options[0]).split("-")[0] : ""
+                if (!weekId || weekId === "undefined") {
+                    try {
+                        let wk = await this._weekCategories()
+                        if (wk.length > 0 && wk[0]["id"] != null) weekId = String(wk[0]["id"])
+                    } catch (e) { /* ignore */ }
                 }
-            } else {
-                let res = await this.get(`${this.baseUrl}/week/filter?id=${options[0]}&type=${options[1]}&page=0`)
+                if (!weekId) throw "Unable to load weekly categories"
+                let res = await this.get(`${this.baseUrl}/week/filter?id=${encodeURIComponent(weekId)}&type=${type}&page=0`)
                 let data = JSON.parse(res)
-                let comics = data.list.map((e) => this.parseComic(e))
+                let comics = (data.list ?? []).map((e) => this.parseComic(e))
+                // /week/filter 一次返回整期數組(實測 page 參數被忽略), 故 maxPage 恆為 1
                 return {
                     comics: comics,
                     maxPage: 1
                 }
             }
+
+            let url;
+            let p = param === undefined || param === null ? null : String(param)
+            if (p !== null && p.indexOf("search:") === 0) {
+                let raw = p.substring("search:".length)
+                let kw = raw
+                try { kw = decodeURIComponent(raw) } catch (e) { /* keep raw */ }
+                url = `${this.baseUrl}/search?search_query=${encodeURIComponent(kw)}&o=${sort}&page=${page}`
+            } else {
+                let slug = p !== null ? p : ""
+                if (p === null) {
+                    // param 缺失時從分類定義中找回真實 slug / 搜索參數
+                    let found = null
+                    for (let part of (this.category.parts || [])) {
+                        if (!part.categories || !part.categoryParams) continue
+                        let idx = part.categories.indexOf(category)
+                        if (idx >= 0) { found = part.categoryParams[idx]; break }
+                    }
+                    if (found !== null && found !== undefined) return this.categoryComics.load(category, found, options, page)
+                    slug = ""
+                }
+                let cParam = slug ? ("&c=" + encodeURIComponent(slug)) : ""
+                url = `${this.baseUrl}/categories/filter?o=${sort}${cParam}&page=${page}`
+            }
+
+            let res = await this.get(url)
+            let data = JSON.parse(res)
+            let total = Number(data.total) || 0
+            let content = Array.isArray(data.content) ? data.content : []
+            let maxPage = total > 0 ? Math.max(1, Math.ceil(total / 80)) : 1
+            let comics = content.map((e) => this.parseComic(e))
+            return {
+                comics: comics,
+                maxPage: maxPage
+            }
         },
-        /**
-         * [Optional] load options dynamically. If `optionList` is provided, this will be ignored.
-         * @param category {string}
-         * @param param {string?}
-         * @return {Promise<{options: string[], label?: string}[]>} - return a list of option group, each group contains a list of options
-         */
+
         optionLoader: async (category, param) => {
             if (category !== "每週必看") {
-                return [
-                    {
-                        label: "排序",
-                        // For a single option, use `-` to separate the value and text, left for value, right for text
-                        options: [
-                            "mr-最新",
-                            "mv-總排行",
-                            "mv_m-月排行",
-                            "mv_w-周排行",
-                            "mv_t-日排行",
-                            "mp-最多圖片",
-                            "tf-最多喜歡",
-                        ],
-                    }
-                ]
-            } else {
-                let res = await this.get(`${this.baseUrl}/week`)
-                let data = JSON.parse(res)
+                return [this._validSortGroup()]
+            }
+            try {
+                let list = await this._weekCategories()
                 let options = []
-                for (let e of data["categories"]) {
-                    options.push(`${e["id"]}-${e["time"]}`)
+                for (let e of list) {
+                    if (e && e.id != null) options.push(`${e["id"]}-${e["time"] || e["title"] || e["id"]}`)
                 }
+                if (options.length === 0) return [this._validSortGroup()]
                 return [
                     {
                         label: "時間",
@@ -786,28 +809,24 @@ class JM extends ComicSource {
                     {
                         label: "類型",
                         options: [
-                          "manga-日漫",
-                          "hanman-韓漫",
-                          "another-其他",
+                            "manga-日漫",
+                            "hanman-韓漫",
+                            "another-其他",
                         ]
                     }
                 ]
+            } catch (e) {
+                return [this._validSortGroup()]
             }
         },
+
         ranking: {
-            // For a single option, use `-` to separate the value and text, left for value, right for text
             options: [
                 "mv-總排行",
                 "mv_m-月排行",
                 "mv_w-周排行",
                 "mv_t-日排行",
             ],
-            /**
-             * load ranking comics
-             * @param option {string} - option from optionList
-             * @param page {number} - page number
-             * @returns {Promise<{comics: Comic[], maxPage: number}>}
-             */
             load: async (option, page) => {
                 return this.categoryComics.load("總排行", "0", [option], page)
             }
@@ -839,6 +858,14 @@ class JM extends ComicSource {
             }
             let res = await this.get(url)
             let data = JSON.parse(res)
+            // 部分鏡像對周/日排行搜索偶爾返回加密的 total=0 空數組 (HTTP 200, 不觸發通用故障轉移)
+            // 首頁有關鍵詞卻為 0 條時換下一條線路重試一次
+            if (page <= 1 && keyword && !(data.content ?? []).length) {
+                try {
+                    let retryData = JSON.parse(await this.get(url, true))
+                    if ((retryData.content ?? []).length) data = retryData
+                } catch (e) { /* keep original empty result */ }
+            }
             let total = Number(data.total) || 0
             let maxPage = Math.max(1, Math.ceil(total / 80))
             let comics = (data.content ?? []).map((e) => this.parseComic(e))
@@ -847,27 +874,11 @@ class JM extends ComicSource {
                 maxPage: maxPage
             }
         },
-        optionList: [
-            {
-                type: "select",
-                label: "排序",
-                options: [
-                    "mr-最新",
-                    "mv-總排行",
-                    "mv_m-月排行",
-                    "mv_w-周排行",
-                    "mv_t-日排行",
-                    "mp-最多圖片",
-                    "tf-最多喜歡",
-                ],
-            },
-        ],
-
         // provide options for search
         optionList: [
             {
                 type: "select",
-                // For a single option, use `-` to separate the value and text, left for value, right for text
+                label: "排序",
                 options: [
                     "mr-最新",
                     "mv-總排行",
@@ -877,13 +888,10 @@ class JM extends ComicSource {
                     "mp-最多圖片",
                     "tf-最多喜歡",
                 ],
-                // option label
-                label: "排序",
             }
         ],
     }
 
-    // favorite related
     favorites = {
         multiFolder: true,
         /**

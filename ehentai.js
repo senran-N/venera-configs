@@ -17,7 +17,7 @@ class Ehentai extends ComicSource {
     // unique id of the source
     key = "ehentai"
 
-    version = "1.3.0"
+    version = "1.3.1"
 
     minAppVersion = "1.5.3"
 
@@ -604,8 +604,9 @@ class Ehentai extends ComicSource {
                 }
             }
             // 默认全选(10 个分类), 仅在用户显式收窄时才累加排除掩码
-            let fcats = 1023
+            let fcats = 0
             if (category.length > 0) {
+                fcats = 1023
                 for(let c of category) {
                     let n = Number(c)
                     if (!isNaN(n) && n >= 0 && n <= 9) {

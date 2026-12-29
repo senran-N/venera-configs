@@ -53,7 +53,7 @@
 class Wnacg extends ComicSource {
     name = "紳士漫畫"
     key = "wnacg"
-    version = "2.2.1"
+    version = "2.3.0"
     minAppVersion = "1.6.0"
     url = "https://cdn.jsdelivr.net/gh/senran-N/venera-configs@main/wnacg.js"
 
@@ -94,7 +94,6 @@ class Wnacg extends ComicSource {
         "同人誌CG畫集": "/albums-index-cate-5.html",
         "單行漫畫": "/albums-index-cate-6.html",
         "雜誌短篇": "/albums-index-cate-7.html",
-        "韓國漫畫": "/albums-index-cate-19.html",
         "Cosplay寫真": "/albums-index-cate-3.html",
     }
 
@@ -103,7 +102,6 @@ class Wnacg extends ComicSource {
         "同人誌": 5,
         "單行本": 6,
         "雜誌&短篇": 7,
-        "韓漫": 19,
         "寫真&Cosplay": 3,
         "3D&漫畫": 22,
         "3D漫畫": 22,
@@ -730,28 +728,25 @@ class Wnacg extends ComicSource {
             {
                 name: "同人誌",
                 type: "fixed",
-                categories: ["同人誌", "同人誌CG畫集", "CG畫集", "AI圖集", "3D&漫畫", "3D漫畫", "Cosplay", "漢化", "日語", "English"],
+                categories: ["同人誌", "漢化", "日語", "English", "CG畫集", "AI圖集", "3D漫畫", "Cosplay"],
                 itemType: "category",
                 categoryParams: [
                     "/albums-index-cate-5.html",
-                    "/albums-index-cate-5.html",
-                    "/albums-index-cate-2.html",
-                    "/albums-index-cate-37.html",
-                    "/albums-index-cate-22.html",
-                    "/albums-index-cate-22.html",
-                    "/albums-index-cate-3.html",
                     "/albums-index-cate-1.html",
                     "/albums-index-cate-12.html",
                     "/albums-index-cate-16.html",
+                    "/albums-index-cate-2.html",
+                    "/albums-index-cate-37.html",
+                    "/albums-index-cate-22.html",
+                    "/albums-index-cate-3.html",
                 ],
             },
             {
                 name: "單行本",
                 type: "fixed",
-                categories: ["單行本", "單行漫畫", "漢化", "日語", "English"],
+                categories: ["單行本", "漢化", "日語", "English"],
                 itemType: "category",
                 categoryParams: [
-                    "/albums-index-cate-6.html",
                     "/albums-index-cate-6.html",
                     "/albums-index-cate-9.html",
                     "/albums-index-cate-13.html",
@@ -761,36 +756,13 @@ class Wnacg extends ComicSource {
             {
                 name: "雜誌&短篇",
                 type: "fixed",
-                categories: ["雜誌&短篇", "雜誌短篇", "漢化", "日語", "English"],
+                categories: ["雜誌&短篇", "漢化", "日語", "English"],
                 itemType: "category",
                 categoryParams: [
-                    "/albums-index-cate-7.html",
                     "/albums-index-cate-7.html",
                     "/albums-index-cate-10.html",
                     "/albums-index-cate-14.html",
                     "/albums-index-cate-18.html",
-                ],
-            },
-            {
-                name: "韓漫",
-                type: "fixed",
-                categories: ["韓漫", "韓國漫畫", "漢化", "其他"],
-                itemType: "category",
-                categoryParams: [
-                    "/albums-index-cate-19.html",
-                    "/albums-index-cate-19.html",
-                    "/albums-index-cate-20.html",
-                    "/albums-index-cate-21.html",
-                ],
-            },
-            {
-                name: "寫真&Cosplay",
-                type: "fixed",
-                categories: ["寫真&Cosplay", "Cosplay寫真"],
-                itemType: "category",
-                categoryParams: [
-                    "/albums-index-cate-3.html",
-                    "/albums-index-cate-3.html",
                 ],
             },
         ],
@@ -822,7 +794,6 @@ class Wnacg extends ComicSource {
                 "week:5-本週·同人誌",
                 "week:6-本週·單行本",
                 "week:7-本週·雜誌&短篇",
-                "week:19-本週·韓漫",
                 "week:3-本週·寫真&Cosplay",
                 "week:22-本週·3D&漫畫",
             ],
@@ -844,7 +815,7 @@ class Wnacg extends ComicSource {
         load: async (keyword, options, page) => {
             options = options || []
             let sort = options[0] || "create_time_DESC"
-            if (["create_time_DESC", "create_time_ASC", "comment", "favorite",
+            if (["create_time_DESC", "create_time_ASC",
                 "heat_day_DESC", "heat_week_DESC", "heat_month_DESC", "heat_year_DESC"].indexOf(sort) < 0) {
                 sort = "create_time_DESC"
             }
@@ -881,8 +852,6 @@ class Wnacg extends ComicSource {
                 options: [
                     "create_time_DESC-最新",
                     "create_time_ASC-最早",
-                    "comment-最多評論",
-                    "favorite-最多收藏",
                     "heat_day_DESC-今日熱門",
                     "heat_week_DESC-本週熱門",
                     "heat_month_DESC-本月熱門",
@@ -1777,8 +1746,10 @@ class Wnacg extends ComicSource {
             "範圍": "范围",
             "最新": "最新",
             "最早": "最早",
-            "最多評論": "最多评论",
-            "最多收藏": "最多收藏",
+            "今日熱門": "今日热门",
+            "本週熱門": "本周热门",
+            "本月熱門": "本月热门",
+            "今年熱門": "今年热门",
             "全部": "全部",
             "標籤": "标签",
         },
@@ -1799,8 +1770,10 @@ class Wnacg extends ComicSource {
             "範圍": "範圍",
             "最新": "最新",
             "最早": "最早",
-            "最多評論": "最多評論",
-            "最多收藏": "最多收藏",
+            "今日熱門": "今日熱門",
+            "本週熱門": "本週熱門",
+            "本月熱門": "本月熱門",
+            "今年熱門": "今年熱門",
             "全部": "全部",
             "標籤": "標籤",
         },
